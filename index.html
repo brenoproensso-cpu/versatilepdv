@@ -685,17 +685,29 @@ function precoPorForma(produto,pgto){
   const v=produto[campo];
   return v!=null?v:produto.preco;
 }
+function nuvemPagoCfg(){
+  const c=getConfig();
+  const max=parseInt(c.nuvempago_max_sem_juros,10), pix=parseFloat(c.nuvempago_pix);
+  return {maxSemJuros:isNaN(max)?12:max, pix:isNaN(pix)?0.99:pix};
+}
 function calcLiquido(total,pgto,bandeira,parcelas){
   if(!total||pgto==='Dinheiro'||pgto==='Boleto'||pgto==='Transferência'||pgto==='Cheque'||pgto==='Voucher')
     return {liquido:total,taxa:0,desconto:0,parcelas:1};
   if(pgto==='PIX') return {liquido:total,taxa:0,desconto:0,parcelas:1};
+  if(pgto==='Nuvem Pago Pix'){
+    const pct=nuvemPagoCfg().pix;
+    const d=total*(pct/100);
+    return {liquido:total-d,taxa:pct,desconto:d,parcelas:1};
+  }
   if(pgto==='Nuvem Pago'){
     const p=parcelas||1;
     const t=TAXAS_NUVEMPAGO[p];
-    if(!t||t.extraParcelamento===null||t.extraParcelamento===undefined)
+    // Acima do máximo sem juros quem paga o parcelamento é o cliente: a loja paga só a taxa base
+    const semJuros=p<=nuvemPagoCfg().maxSemJuros;
+    if(!t||(semJuros&&(t.extraParcelamento===null||t.extraParcelamento===undefined)))
       return {liquido:total,taxa:0,desconto:0,parcelas:p,semTaxaCadastrada:true};
-    // Modelo Nuvemshop: taxa base + extra por parcela (somados), incidindo sobre o total pago, + taxa fixa por venda
-    const taxaTotal = Number(t.taxaBase||0) + Number(t.extraParcelamento||0);
+    // Modelo Nuvemshop: taxa base + taxa de parcelamento do lojista (somadas) sobre o total pago, + taxa fixa por venda
+    const taxaTotal = Number(t.taxaBase||0) + (semJuros?Number(t.extraParcelamento||0):0);
     const d=total*(taxaTotal/100)+Number(t.taxaFixa||0);
     return {liquido:total-d,taxa:taxaTotal,desconto:d,parcelas:p};
   }
@@ -2109,6 +2121,7 @@ function pgVenda(){
               <option value="Crédito">Crédito</option>
               <option value="Link de Pagamento">Link de Pagamento</option>
               <option value="Nuvem Pago">Nuvem Pago</option>
+              <option value="Nuvem Pago Pix">Nuvem Pago – Pix</option>
               <option value="Boleto">Boleto</option>
               <option value="Transferência">Transferência</option>
               <option value="Cheque">Cheque</option>
@@ -2699,12 +2712,18 @@ function renderPgtoExtra(v){
       '<select class="form-control" id="v-parcelas" onchange="calcTot()">'+
       [1,2,3,4,5,6,7,8,9,10,11,12].map(n=>{
         const t=TAXAS_NUVEMPAGO[n];
-        const label=(t&&t.extraParcelamento!=null)
-          ? n+'x'+(n===1?' à vista':'')+' (taxa '+(Number(t.taxaBase||0)+Number(t.extraParcelamento||0)).toFixed(2)+'%)'
-          : n+'x — taxa não cadastrada';
+        const sj=n<=nuvemPagoCfg().maxSemJuros;
+        const label=!t?n+'x — taxa não cadastrada'
+          : !sj?n+'x (cliente paga juros; taxa '+Number(t.taxaBase||0).toFixed(2)+'%)'
+          : t.extraParcelamento!=null
+            ? n+'x'+(n===1?' à vista':' sem juros')+' (taxa '+(Number(t.taxaBase||0)+Number(t.extraParcelamento||0)).toFixed(2)+'%)'
+            : n+'x — taxa não cadastrada';
         return '<option value="'+n+'">'+label+'</option>';
       }).join('')+
       '</select></div>';
+  } else if(v==='Nuvem Pago Pix'){
+    el.style.display='block';
+    el.innerHTML='<div style="padding:8px 12px;background:var(--accentdim,#1a2a3a);border:1px solid var(--blue);border-radius:var(--r);font-size:12px;color:var(--blue)">Pix pela Nuvemshop: taxa de '+nuvemPagoCfg().pix.toFixed(2)+'% (Nuvem Pago)</div>';
   } else if(v==='PIX'){
     el.style.display='block';
     el.innerHTML='<div style="padding:8px 12px;background:var(--accentdim,#1a2a3a);border:1px solid var(--blue);border-radius:var(--r);font-size:12px;color:var(--blue)">PIX: sem taxa — você recebe o valor integral</div>';
@@ -5209,15 +5228,21 @@ function renderConfiguracoes(){
     <!-- TAXAS NUVEM PAGO -->
     <div class="card">
       <div class="sec-title">${icon('card')} Taxas do Nuvem Pago</div>
-      <div style="font-size:11px;color:var(--text3);margin-bottom:12px">Modelo: taxa base + extra fixo por parcela (ambos somados, incidindo sobre o total pago). Confira em Nuvemshop → Configurações → Nuvem Pago → Editar → Prazo de recebimento. Enquanto o extra de uma parcela não for preenchido, essa opção fica bloqueada na Nova Venda.</div>
+      <div style="font-size:11px;color:var(--text3);margin-bottom:12px">Modelo: taxa base + taxa de parcelamento do lojista (somadas, sobre o total pago) + taxa fixa. A taxa de parcelamento só é cobrada da loja até o máximo de parcelas sem juros; acima disso o cliente paga os juros e a loja paga só a taxa base. Confira em Nuvemshop → Configurações → Nuvem Pago → Editar (Prazo de recebimento e Parcelamento).</div>
       <div class="form-row col2" style="margin-bottom:14px">
         <div class="form-group"><label class="form-label">Taxa base (%)</label>
           <input class="form-control" type="number" step="0.01" id="tnp-base" value="${(TAXAS_NUVEMPAGO[1]?.taxaBase!=null?TAXAS_NUVEMPAGO[1].taxaBase:5.19)}"></div>
         <div class="form-group"><label class="form-label">Taxa fixa por venda (R$)</label>
           <input class="form-control" type="number" step="0.01" id="tnp-fix" value="${(TAXAS_NUVEMPAGO[1]?.taxaFixa!=null?TAXAS_NUVEMPAGO[1].taxaFixa:0.35)}"></div>
       </div>
+      <div class="form-row col2" style="margin-bottom:14px">
+        <div class="form-group"><label class="form-label">Máx. parcelas sem juros (cliente)</label>
+          <select class="form-control" id="tnp-maxsj">${[1,2,3,4,5,6,7,8,9,10,11,12].map(n=>`<option value="${n}" ${nuvemPagoCfg().maxSemJuros===n?'selected':''}>${n}x</option>`).join('')}</select></div>
+        <div class="form-group"><label class="form-label">Taxa do Pix Nuvem Pago (%)</label>
+          <input class="form-control" type="number" step="0.01" id="tnp-pix" value="${nuvemPagoCfg().pix}"></div>
+      </div>
       <div class="table-wrap"><table>
-        <thead><tr><th>Parcela</th><th>Extra Parcelamento (%)</th><th>Prazo</th></tr></thead>
+        <thead><tr><th>Parcela</th><th>Taxa de parcelamento do lojista (%)</th><th>Prazo</th></tr></thead>
         <tbody>
           ${[1,2,3,4,5,6,7,8,9,10,11,12].map(n=>{
             const t=TAXAS_NUVEMPAGO[n]||{};
@@ -5325,6 +5350,12 @@ async function salvarCfgTaxasNuvempago(){
   const r=await fetch(SB_URL+'/rest/v1/taxas_nuvempago',{method:'POST',headers:sbH({'Prefer':'resolution=merge-duplicates,return=minimal'}),body:JSON.stringify(rows)});
   if(!r.ok){const e=await r.text();notify('Erro ao salvar taxas do Nuvem Pago: '+e.slice(0,120),'err',6000);return;}
   rows.forEach(row=>{TAXAS_NUVEMPAGO[row.parcelas]={taxaBase:row.taxa_base,extraParcelamento:row.extra_parcelamento,taxaFixa:row.taxa_fixa,prazo:row.prazo};});
+  const maxSJ=parseInt(document.getElementById('tnp-maxsj')?.value,10)||3;
+  const pix=parseFloat(document.getElementById('tnp-pix')?.value);
+  setConfig('nuvempago_max_sem_juros',maxSJ);
+  setConfig('nuvempago_pix',isNaN(pix)?0.99:pix);
+  await salvarConfigSupabase('nuvempago_max_sem_juros',maxSJ);
+  await salvarConfigSupabase('nuvempago_pix',isNaN(pix)?0.99:pix);
   notify('Taxas do Nuvem Pago atualizadas! ✓');
   registrarAudit('CONFIG_SALVA','Taxas do Nuvem Pago atualizadas');
 }
