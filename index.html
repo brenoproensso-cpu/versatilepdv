@@ -5069,20 +5069,23 @@ const CFG_TABS=[
   {id:'impressao',ic:'printer',lb:'Impressão'},
   {id:'cupons',ic:'ticket',lb:'Cupons'},
   {id:'categorias',ic:'layers',lb:'Categorias'},
+  {id:'site',ic:'exchange',lb:'Site (Nuvemshop)',soAdmin:true},
 ];
 let _cfgTab='sistema';
+function cfgTabsVisiveis(){ return CFG_TABS.filter(t=>!t.soAdmin||isAdmin()); }
 function pgConfiguracoes(){
-  if(!CFG_TABS.some(t=>t.id===_cfgTab)) _cfgTab='sistema';
+  if(!cfgTabsVisiveis().some(t=>t.id===_cfgTab)) _cfgTab='sistema';
   renderConfiguracoesShell();
 }
 function cfgGoSubTab(id){
+  if(!cfgTabsVisiveis().some(t=>t.id===id)) id='sistema';
   _cfgTab=id;
   renderConfiguracoesShell();
 }
 function renderConfiguracoesShell(){
   document.getElementById('page').innerHTML=`
   <div class="sub-tab-row">
-    ${CFG_TABS.map(t=>`<button class="sub-tab ${_cfgTab===t.id?'active':''}" onclick="cfgGoSubTab('${t.id}')">${icon(t.ic)}${t.lb}</button>`).join('')}
+    ${cfgTabsVisiveis().map(t=>`<button class="sub-tab ${_cfgTab===t.id?'active':''}" onclick="cfgGoSubTab('${t.id}')">${icon(t.ic)}${t.lb}</button>`).join('')}
   </div>
   <div id="cfg-subview"></div>`;
   const actions={
@@ -5099,7 +5102,142 @@ function renderConfiguracoesShell(){
     impressao:renderCfgImpressao,
     cupons:renderCupons,
     categorias:renderCategorias,
+    site:renderVinculosSite,
   })[_cfgTab]?.();
+}
+
+// ============================================================
+// VÍNCULOS SITE (NUVEMSHOP) → PRODUTO DO PDV
+// Cada produto do site aponta para um produto do PDV. É por esse vínculo que a
+// venda do site baixa o estoque certo. O nome no site nunca é alterado aqui.
+// ============================================================
+let _vinc={lista:[],hist:[],filtro:'',soSemVinculo:false,carregado:false};
+const SITE_URL='https://versatilecalcados.com.br/produtos/';
+function escV(t){return String(t??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function gradeTxt(p){
+  if(!p) return '';
+  const g=(p.grade||[]).filter(x=>Number(x.q)>0);
+  return g.length?g.map(x=>x.n+':'+x.q).join(' '):'';
+}
+async function renderVinculosSite(){
+  const el=document.getElementById('cfg-subview');
+  if(!isAdmin()){ el.innerHTML='<div class="card">Somente administradores.</div>'; return; }
+  if(!_vinc.carregado){
+    el.innerHTML='<div class="card">Carregando vínculos...</div>';
+    try{ await carregarVinculosSite(); }
+    catch(e){ el.innerHTML='<div class="card">Erro ao carregar vínculos: '+escV(e.message)+'</div>'; return; }
+  }
+  desenharVinculosSite();
+}
+async function carregarVinculosSite(){
+  const [lista,hist]=await Promise.all([
+    sbGet('catalogo_nuvem','','nome_nuvem.asc','nuvem_id,nome_nuvem,slug,produto_id,atualizado'),
+    sbGet('catalogo_nuvem_historico','limit=40','alterado_em.desc','*')
+  ]);
+  _vinc.lista=lista||[]; _vinc.hist=hist||[]; _vinc.carregado=true;
+}
+function desenharVinculosSite(){
+  const el=document.getElementById('cfg-subview'); if(!el) return;
+  const prods=[...db.produtos].sort((a,b)=>(a.nome||'').localeCompare(b.nome||'','pt-BR'));
+  const porId=Object.fromEntries(prods.map(p=>[p.id,p]));
+  const usados={}; _vinc.lista.forEach(r=>{ if(r.produto_id){ (usados[r.produto_id]=usados[r.produto_id]||[]).push(r.nuvem_id); } });
+  const f=_vinc.filtro.trim().toLowerCase();
+  const linhas=_vinc.lista.filter(r=>{
+    const p=porId[r.produto_id];
+    if(_vinc.soSemVinculo && p) return false;
+    if(!f) return true;
+    return (r.nome_nuvem||'').toLowerCase().includes(f)||(p?.nome||'').toLowerCase().includes(f)||r.nuvem_id.includes(f);
+  });
+  const semVinc=_vinc.lista.filter(r=>!porId[r.produto_id]).length;
+  const opts=sel=>'<option value="">— sem vínculo —</option>'+prods.map(p=>`<option value="${p.id}" ${p.id===sel?'selected':''}>${escV(p.nome)} (${Number(p.qtd)||0})</option>`).join('');
+  const nomeProd=id=>id?(porId[id]?.nome||'produto removido'):'—';
+  el.innerHTML=`
+  <div class="card" style="margin-bottom:16px">
+    <div class="sec-title">${icon('exchange')} Vínculos site → PDV</div>
+    <p style="font-size:12px;color:var(--text2);margin-bottom:12px;line-height:1.5">Cada produto do site precisa apontar para o produto certo do PDV. É por esse vínculo que uma venda do site vai baixar o estoque no PDV. Trocar aqui <strong>não altera nada no site</strong> (nome, fotos e preço continuam iguais). Toda troca fica registrada no histórico abaixo.</p>
+    <div class="flex" style="gap:8px;flex-wrap:wrap;margin-bottom:12px;align-items:center">
+      <input class="form-control" id="vinc-busca" placeholder="Buscar por nome do site ou do PDV" value="${escV(_vinc.filtro)}" oninput="_vinc.filtro=this.value;desenharVinculosSite();const b=document.getElementById('vinc-busca');b.focus();b.setSelectionRange(b.value.length,b.value.length)" style="flex:1;min-width:200px">
+      <label style="font-size:13px;display:flex;gap:6px;align-items:center"><input type="checkbox" ${_vinc.soSemVinculo?'checked':''} onchange="_vinc.soSemVinculo=this.checked;desenharVinculosSite()"> Só sem vínculo (${semVinc})</label>
+      <button class="btn" onclick="_vinc.carregado=false;renderVinculosSite()">${icon('refresh')} Atualizar</button>
+    </div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Produto no site</th><th>Produto no PDV</th><th>Estoque PDV</th><th></th></tr></thead>
+      <tbody>
+        ${linhas.map(r=>{
+          const p=porId[r.produto_id];
+          const dup=r.produto_id&&(usados[r.produto_id]||[]).length>1;
+          return `<tr>
+            <td><div style="font-weight:600">${escV(r.nome_nuvem)}</div>
+              <div style="font-size:11px;color:var(--text3)">nº ${escV(r.nuvem_id)}${r.slug?` · <a href="${SITE_URL}${encodeURIComponent(r.slug)}" target="_blank" rel="noopener">ver no site</a>`:''}</div></td>
+            <td><select class="form-control" id="vinc-sel-${r.nuvem_id}" style="min-width:220px">${opts(r.produto_id)}</select>
+              ${!p?`<div style="font-size:11px;color:var(--red,#c0392b);margin-top:3px">Sem vínculo: venda do site vai para "pendentes"</div>`:''}
+              ${dup?`<div style="font-size:11px;color:var(--amber,#b7791f);margin-top:3px">Este produto do PDV está ligado a mais de um produto do site</div>`:''}</td>
+            <td style="font-size:12px">${p?`<strong>${Number(p.qtd)||0}</strong><div style="color:var(--text3)">${escV(gradeTxt(p))}</div>`:'—'}</td>
+            <td><button class="btn primary" onclick="salvarVinculoSite('${r.nuvem_id}')">${icon('save')} Salvar</button></td>
+          </tr>`;
+        }).join('')||'<tr><td colspan="4" style="text-align:center;color:var(--text3)">Nada encontrado</td></tr>'}
+      </tbody>
+    </table></div>
+  </div>
+  <div class="card" style="margin-bottom:16px">
+    <div class="sec-title">${icon('plus')} Adicionar produto do site</div>
+    <p style="font-size:12px;color:var(--text2);margin-bottom:10px">Use quando um produto novo do site ainda não aparece na lista acima. O número fica no endereço do produto no painel da Nuvemshop (…/products/<strong>123456789</strong>).</p>
+    <div class="form-row col2" style="margin-bottom:10px">
+      <div class="form-group"><label class="form-label">Número do produto no site</label><input class="form-control" id="vinc-novo-id" inputmode="numeric" placeholder="ex.: 384565661"></div>
+      <div class="form-group"><label class="form-label">Nome (como está no site)</label><input class="form-control" id="vinc-novo-nome"></div>
+    </div>
+    <div class="form-group" style="margin-bottom:10px"><label class="form-label">Produto no PDV</label><select class="form-control" id="vinc-novo-prod">${opts('')}</select></div>
+    <button class="btn primary" onclick="adicionarVinculoSite()">${icon('plus')} Adicionar</button>
+  </div>
+  <div class="card">
+    <div class="sec-title">${icon('clock')} Histórico de trocas</div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Quando</th><th>Produto no site</th><th>Antes</th><th>Depois</th><th>Quem</th></tr></thead>
+      <tbody>${_vinc.hist.map(h=>`<tr>
+        <td style="font-size:12px;white-space:nowrap">${new Date(h.alterado_em).toLocaleString('pt-BR')}</td>
+        <td>${escV(h.nome_nuvem)}</td><td>${escV(nomeProd(h.produto_antes))}</td><td>${escV(nomeProd(h.produto_depois))}</td>
+        <td style="font-size:12px">${escV(h.usuario_nome)}</td></tr>`).join('')||'<tr><td colspan="5" style="text-align:center;color:var(--text3)">Sem trocas registradas</td></tr>'}</tbody>
+    </table></div>
+  </div>`;
+}
+async function salvarVinculoSite(nuvemId){
+  if(!isAdmin()) return notify('Somente administradores.','err');
+  const r=_vinc.lista.find(x=>x.nuvem_id===nuvemId); if(!r) return;
+  const novo=document.getElementById('vinc-sel-'+nuvemId)?.value||null;
+  if((r.produto_id||null)===novo) return notify('Nada mudou neste vínculo.','warn');
+  const pNovo=db.produtos.find(p=>p.id===novo);
+  const outro=novo&&_vinc.lista.find(x=>x.produto_id===novo&&x.nuvem_id!==nuvemId);
+  let msg=`Ligar "${r.nome_nuvem}" (site) a ${pNovo?'"'+pNovo.nome+'"':'NENHUM produto'} (PDV)?`;
+  if(outro) msg+=`\n\nAtenção: esse produto do PDV já está ligado a "${outro.nome_nuvem}" no site.`;
+  if(!novo) msg+='\n\nSem vínculo, as vendas desse produto no site vão para a lista de pendentes.';
+  if(!confirm(msg)) return;
+  try{
+    showLoading(true,'Salvando vínculo...');
+    await sbPatch('catalogo_nuvem','nuvem_id=eq.'+encodeURIComponent(nuvemId),{produto_id:novo});
+    registrarAudit('VINCULO_SITE',`${r.nome_nuvem} → ${pNovo?pNovo.nome:'sem vínculo'}`,{nuvem_id:nuvemId,antes:r.produto_id,depois:novo});
+    await carregarVinculosSite();
+    notify('Vínculo salvo.');
+  }catch(e){ notify('Erro ao salvar vínculo: '+e.message,'err',5000); }
+  finally{ showLoading(false); }
+  desenharVinculosSite();
+}
+async function adicionarVinculoSite(){
+  if(!isAdmin()) return notify('Somente administradores.','err');
+  const id=(document.getElementById('vinc-novo-id')?.value||'').trim();
+  const nome=(document.getElementById('vinc-novo-nome')?.value||'').trim();
+  const prod=document.getElementById('vinc-novo-prod')?.value||null;
+  if(!/^[0-9]{5,15}$/.test(id)) return notify('Informe o número do produto no site (só números).','warn');
+  if(!nome) return notify('Informe o nome do produto como está no site.','warn');
+  if(_vinc.lista.some(x=>x.nuvem_id===id)) return notify('Esse produto do site já está na lista. Troque o vínculo por ela.','warn');
+  try{
+    showLoading(true,'Adicionando...');
+    await sbPost('catalogo_nuvem',{nuvem_id:id,nome_nuvem:nome,produto_id:prod});
+    registrarAudit('VINCULO_SITE',`Novo: ${nome} → ${db.produtos.find(p=>p.id===prod)?.nome||'sem vínculo'}`,{nuvem_id:id,depois:prod});
+    await carregarVinculosSite();
+    notify('Produto do site adicionado.');
+  }catch(e){ notify('Erro ao adicionar: '+e.message,'err',5000); }
+  finally{ showLoading(false); }
+  desenharVinculosSite();
 }
 
 function renderConfiguracoes(){
