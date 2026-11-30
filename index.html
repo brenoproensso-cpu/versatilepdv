@@ -708,7 +708,9 @@ function calcLiquido(total,pgto,bandeira,parcelas){
       return {liquido:total,taxa:0,desconto:0,parcelas:p,semTaxaCadastrada:true};
     // Modelo Nuvemshop: taxa base + taxa de parcelamento do lojista (somadas) sobre o total pago, + taxa fixa por venda
     const taxaTotal = Number(t.taxaBase||0) + (semJuros?Number(t.extraParcelamento||0):0);
-    const d=total*(taxaTotal/100)+Number(t.taxaFixa||0);
+    // O Nuvem Pago arredonda a taxa base e a de parcelamento separadamente (confere centavo a centavo com o painel)
+    const r2=v=>Math.round((v+Number.EPSILON)*100)/100;
+    const d=r2(total*Number(t.taxaBase||0)/100)+r2(total*(semJuros?Number(t.extraParcelamento||0):0)/100)+Number(t.taxaFixa||0);
     return {liquido:total-d,taxa:taxaTotal,desconto:d,parcelas:p};
   }
   if(pgto==='Débito'){
@@ -1089,6 +1091,18 @@ async function entrarNoApp(user){
   rtStart();
   startAutoRefreshLoop();
   buildNav();goTo('dashboard');
+  avisarPedidosSite();
+}
+// Avisa o administrador, ao entrar, se há pedidos do site esperando ação
+async function avisarPedidosSite(){
+  if(!isAdmin()) return;
+  try{
+    const st=await sbRpc('nuvem_status',{});
+    if(!st) return;
+    _ns.status=st;
+    const n=Number(st.pendentes||0), c=Number(st.cancelados_avisar||0);
+    if(n||c) notify(`Pedidos do site: ${n?n+' pendente(s)':''}${n&&c?' e ':''}${c?c+' cancelado(s) no site':''}. Veja em Configurações → Site (Nuvemshop).`,'warn',8000);
+  }catch(e){}
 }
 // Ao abrir o PDV: se o aparelho está marcado como "manter conectado" e ainda tem sessão
 // válida, entra direto (o banco confirma que o usuário continua ativo). Senão, mostra o login.
@@ -5122,12 +5136,162 @@ function gradeTxt(p){
 async function renderVinculosSite(){
   const el=document.getElementById('cfg-subview');
   if(!isAdmin()){ el.innerHTML='<div class="card">Somente administradores.</div>'; return; }
+  el.innerHTML='<div id="ns-integ"></div><div id="ns-pedidos"></div><div id="ns-vinc"><div class="card">Carregando...</div></div>';
+  carregarIntegracaoSite();
   if(!_vinc.carregado){
-    el.innerHTML='<div class="card">Carregando vínculos...</div>';
     try{ await carregarVinculosSite(); }
-    catch(e){ el.innerHTML='<div class="card">Erro ao carregar vínculos: '+escV(e.message)+'</div>'; return; }
+    catch(e){ const v=document.getElementById('ns-vinc'); if(v) v.innerHTML='<div class="card">Erro ao carregar vínculos: '+escV(e.message)+'</div>'; return; }
   }
   desenharVinculosSite();
+}
+
+// ------------------------------------------------------------
+// INTEGRAÇÃO AUTOMÁTICA: pedido pago no site vira venda no PDV
+// ------------------------------------------------------------
+let _ns={status:null,pedidos:[],filtro:'pendente',simulacao:null,ocupado:false};
+async function chamarIntegracao(corpo){
+  await garantirToken();
+  const r=await fetch(SB_URL+'/functions/v1/nuvemshop',{method:'POST',headers:sbH(),body:JSON.stringify(corpo)});
+  let d=null; try{ d=await r.json(); }catch(e){}
+  if(!r.ok) throw new Error((d&&d.erro)||('Erro '+r.status));
+  return d;
+}
+async function carregarIntegracaoSite(){
+  try{
+    const [st,peds]=await Promise.all([
+      sbRpc('nuvem_status',{}),
+      sbGet('nuvem_pedidos','limit=150','atualizado_em.desc','nuvem_order_id,numero,status,motivo,venda_id,cliente_nome,uf,pgto,parcelas,total,frete,taxa,pago_em,origem,tentativas,cancelado_no_site,cancelado_em,cancelamento_visto,resolvido_por,atualizado_em,pedido->products')
+    ]);
+    _ns.status=st; _ns.pedidos=peds||[];
+  }catch(e){
+    const el=document.getElementById('ns-integ'); if(el) el.innerHTML='<div class="card">Erro ao carregar a integração: '+escV(e.message)+'</div>';
+    return;
+  }
+  desenharIntegracaoSite();
+}
+function itensPedidoTxt(p){
+  return (p.products||[]).map(i=>`${i.quantity>1?i.quantity+'× ':''}${i.name}${(i.variant_values&&i.variant_values[0])?' nº'+i.variant_values[0]:''}`).join(' + ');
+}
+const fmtR=v=>'R$ '+Number(v||0).toFixed(2).replace('.',',');
+function desenharIntegracaoSite(){
+  const ei=document.getElementById('ns-integ'), ep=document.getElementById('ns-pedidos'); if(!ei||!ep) return;
+  const st=_ns.status||{};
+  const ligada=!!st.ativo;
+  const desde=st.ativado_em?new Date(st.ativado_em).toLocaleString('pt-BR'):'';
+  const sim=_ns.simulacao;
+  ei.innerHTML=`
+  <div class="card" style="margin-bottom:16px;border-color:${ligada?'var(--green,#2e7d32)':'var(--border)'}">
+    <div class="sec-title">${icon('cloud')} Integração automática com o site</div>
+    <div style="font-size:15px;font-weight:700;margin-bottom:6px">${ligada?`<span style="color:var(--green,#2e7d32)">● LIGADA</span> <span style="font-size:12px;font-weight:400;color:var(--text3)">desde ${escV(desde)}</span>`:'<span style="color:var(--text3)">● DESLIGADA</span>'}</div>
+    <p style="font-size:12px;color:var(--text2);line-height:1.5;margin-bottom:12px">Quando ligada, todo pedido <strong>pago</strong> no site vira venda no PDV sozinho: vendedor <strong>Vendas Online</strong>, modalidade Online, tráfego pago com o estado de entrega, Nuvem Pago (crédito com as parcelas, ou Pix) e a taxa exata calculada sobre o total pago, frete incluído. O estoque baixa na hora. Se algo impedir (produto sem vínculo, sem estoque no PDV), o pedido cai em <strong>Pendentes</strong> abaixo. ${ligada?'<strong>A partir de agora não lance os pedidos do site à mão.</strong>':''}</p>
+    <div class="flex" style="gap:8px;flex-wrap:wrap;margin-bottom:10px">
+      ${ligada?`<button class="btn" onclick="desligarIntegracaoSite()">${icon('x')} Desligar</button>
+                <button class="btn" onclick="sincronizarSite()">${icon('refresh')} Buscar pedidos agora</button>`
+             :`<button class="btn primary" onclick="ligarIntegracaoSite()">${icon('check')} Ligar integração</button>`}
+      <button class="btn" onclick="simularSite()">${icon('search')} Simular últimos pedidos</button>
+    </div>
+    <label style="font-size:13px;display:flex;gap:6px;align-items:center"><input type="checkbox" ${st.cancelamento_auto?'checked':''} onchange="cfgCancelamentoSite(this.checked)"> Quando um pedido for cancelado no site, cancelar a venda no PDV automaticamente (estoque volta)</label>
+    <div style="font-size:11px;color:var(--text3);margin-top:4px">Desmarcado: o PDV só avisa aqui e você decide.</div>
+    ${sim?`<div style="margin-top:14px"><div style="font-weight:700;margin-bottom:6px">Simulação (nada foi gravado)</div>
+      <div class="table-wrap"><table><thead><tr><th>Pedido</th><th>Itens no PDV</th><th>Pagamento</th><th>Total pago</th><th>Frete</th><th>Taxa</th><th>Venda no PDV</th><th>Líquido</th><th>UF</th><th>Resultado</th></tr></thead><tbody>
+      ${sim.map(x=>x.erro?`<tr><td>#${escV(x.numero)}</td><td colspan="9">${escV(x.erro)}</td></tr>`:`<tr>
+        <td>#${escV(x.numero)}<div style="font-size:11px;color:var(--text3)">${escV(x.cliente||'')}</div></td>
+        <td style="font-size:12px">${escV((x.venda?.itens||[]).map(i=>i.nome+' nº'+(i.tam??'')).join(' + ')||'—')}</td>
+        <td style="font-size:12px">${escV(x.pgto||'—')}${x.pgto==='Nuvem Pago'?' '+x.parcelas+'x':''}</td>
+        <td>${fmtR(x.total_pedido)}</td><td>${fmtR(x.frete)}</td><td>${fmtR(x.taxa)}</td>
+        <td>${fmtR(x.venda?.total)}</td><td>${fmtR(x.venda?.valor_liquido)}</td><td>${escV(x.uf||'—')}</td>
+        <td style="font-size:12px">${x.status==='registraria'?'<span style="color:var(--green,#2e7d32)">Registraria</span>':'<span style="color:var(--amber,#b7791f)">Pendente: '+escV(x.motivo||'')+'</span>'}</td></tr>`).join('')}
+      </tbody></table></div>
+      <div style="font-size:11px;color:var(--text3);margin-top:4px">Pedidos antigos que já foram lançados à mão aparecem como "sem estoque", porque o estoque já saiu. É o esperado.</div></div>`:''}
+  </div>`;
+  const cont={pendente:0,cancel:0};
+  _ns.pedidos.forEach(p=>{ if(p.status==='pendente')cont.pendente++; if(p.cancelado_no_site&&!p.cancelamento_visto)cont.cancel++; });
+  const filtros=[['pendente',`Pendentes (${cont.pendente})`],['cancel',`Cancelados no site (${cont.cancel})`],['registrado','Registrados'],['todos','Todos']];
+  const lista=_ns.pedidos.filter(p=>_ns.filtro==='todos'?true:_ns.filtro==='cancel'?(p.cancelado_no_site&&!p.cancelamento_visto):p.status===_ns.filtro);
+  const rotulo={registrado:'Registrado',pendente:'Pendente',ignorado:'Ignorado',lancado_manual:'Lançado à mão',cancelado:'Cancelado',processando:'Processando'};
+  ep.innerHTML=`
+  <div class="card" style="margin-bottom:16px">
+    <div class="sec-title">${icon('bag')} Pedidos do site</div>
+    <div class="flex" style="gap:6px;flex-wrap:wrap;margin-bottom:10px">
+      ${filtros.map(([id,lb])=>`<button class="btn ${_ns.filtro===id?'primary':''}" onclick="_ns.filtro='${id}';desenharIntegracaoSite()">${lb}</button>`).join('')}
+      <button class="btn" onclick="carregarIntegracaoSite()">${icon('refresh')} Atualizar</button>
+    </div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Pedido</th><th>Itens no site</th><th>Total</th><th>Situação</th><th></th></tr></thead>
+      <tbody>${lista.map(p=>{
+        const quando=p.pago_em?new Date(p.pago_em).toLocaleString('pt-BR'):'';
+        let acoes='';
+        if(p.status==='pendente') acoes=`<div class="flex" style="gap:4px;flex-wrap:wrap">
+          <button class="btn primary" onclick="reprocessarPedidoSite('${p.nuvem_order_id}')">${icon('refresh')} Tentar de novo</button>
+          <button class="btn" onclick="resolverPedidoSite('${p.nuvem_order_id}','manual')">Já lancei à mão</button>
+          <button class="btn" onclick="resolverPedidoSite('${p.nuvem_order_id}','ignorar')">Ignorar</button></div>`;
+        else if(p.cancelado_no_site&&!p.cancelamento_visto) acoes=`<button class="btn" onclick="resolverPedidoSite('${p.nuvem_order_id}','ciente_cancelamento')">${icon('check')} Ciente</button>`;
+        const aviso=p.cancelado_no_site?`<div style="font-size:11px;color:var(--red,#c0392b);margin-top:3px">Cancelado no site ${p.cancelado_em?new Date(p.cancelado_em).toLocaleString('pt-BR'):''}${p.status==='registrado'&&!p.cancelamento_visto?` — a venda ${escV(p.venda_id)} continua no PDV: cancele em Vendas se for o caso`:''}</div>`:'';
+        return `<tr>
+          <td><strong>#${escV(p.numero)}</strong><div style="font-size:11px;color:var(--text3)">${escV(p.cliente_nome||'')}${p.uf?' · '+escV(p.uf):''}<br>${escV(quando)}</div></td>
+          <td style="font-size:12px">${escV(itensPedidoTxt(p))}</td>
+          <td style="font-size:12px">${fmtR(p.total)}<div style="color:var(--text3)">${escV(p.pgto||'')}${p.pgto==='Nuvem Pago'&&p.parcelas?' '+p.parcelas+'x':''}</div></td>
+          <td style="font-size:12px"><strong>${rotulo[p.status]||escV(p.status)}</strong>${p.venda_id?' · venda '+escV(p.venda_id):''}
+            ${p.motivo?`<div style="color:${p.status==='pendente'?'var(--amber,#b7791f)':'var(--text3)'};margin-top:2px">${escV(p.motivo)}</div>`:''}
+            ${p.resolvido_por?`<div style="color:var(--text3)">por ${escV(p.resolvido_por)}</div>`:''}${aviso}</td>
+          <td>${acoes}</td></tr>`;
+      }).join('')||'<tr><td colspan="5" style="text-align:center;color:var(--text3)">Nenhum pedido aqui</td></tr>'}</tbody>
+    </table></div>
+    <div style="font-size:11px;color:var(--text3);margin-top:6px">"Tentar de novo" usa o pedido como veio do site, depois de você vincular o produto ou acertar o estoque. Se o cliente trocou a numeração depois, registre e depois ajuste a venda no PDV pelo botão Editar.</div>
+  </div>`;
+}
+async function acaoSite(msg,fn){
+  if(_ns.ocupado) return; _ns.ocupado=true;
+  try{ showLoading(true,msg); return await fn(); }
+  catch(e){ notify(e.message,'err',7000); }
+  finally{ showLoading(false); _ns.ocupado=false; }
+}
+async function ligarIntegracaoSite(){
+  if(!confirm('Ligar a integração?\n\nA partir de agora todo pedido PAGO no site entra sozinho no PDV (vendedor Vendas Online) e baixa o estoque.\n\nAvise a equipe: pedidos do site NÃO devem mais ser lançados à mão.')) return;
+  const r=await acaoSite('Ligando integração...',()=>chamarIntegracao({acao:'ligar'}));
+  if(r?.ok){ notify('Integração ligada.'); registrarAudit('INTEGRACAO_SITE','Integração ligada pelo PDV'); }
+  carregarIntegracaoSite();
+}
+async function desligarIntegracaoSite(){
+  if(!confirm('Desligar a integração?\n\nOs pedidos pagos no site vão ficar em "Pendentes" até você registrar ou lançar à mão.')) return;
+  await acaoSite('Desligando...',()=>sbRpc('nuvem_configurar',{p_ativo:false}));
+  carregarIntegracaoSite();
+}
+async function cfgCancelamentoSite(v){
+  await acaoSite('Salvando...',()=>sbRpc('nuvem_configurar',{p_cancelamento_auto:!!v}));
+  carregarIntegracaoSite();
+}
+async function sincronizarSite(){
+  const r=await acaoSite('Buscando pedidos no site...',()=>chamarIntegracao({acao:'sincronizar'}));
+  if(r?.ok){
+    const novos=(r.resultados||[]).filter(x=>x.status==='registrado').length, pend=(r.resultados||[]).filter(x=>x.status==='pendente').length;
+    notify(`Busca concluída: ${novos} registrado(s), ${pend} pendente(s).`);
+    if(novos) await recarregarAposPedidoSite();
+  }
+  carregarIntegracaoSite();
+}
+async function simularSite(){
+  const r=await acaoSite('Simulando os últimos pedidos...',()=>chamarIntegracao({acao:'simular',limite:20}));
+  if(r?.ok){ _ns.simulacao=r.pedidos||[]; desenharIntegracaoSite(); }
+}
+async function reprocessarPedidoSite(id){
+  const r=await acaoSite('Registrando pedido...',()=>sbRpc('nuvem_reprocessar',{p_order_id:id}));
+  if(r){
+    if(r.status==='registrado'){ notify(`Pedido #${r.numero} registrado como venda ${r.venda_id}.`); await recarregarAposPedidoSite(); }
+    else if(r.status==='ja_processado') notify('Esse pedido já tinha sido resolvido.','warn');
+    else notify('Ainda pendente: '+(r.motivo||''),'warn',8000);
+  }
+  carregarIntegracaoSite();
+}
+async function resolverPedidoSite(id,acao){
+  let obs=null;
+  if(acao==='manual'){ obs=prompt('Número da venda que você lançou no PDV (ex.: V0950). Pode deixar em branco.'); if(obs===null) return; }
+  if(acao==='ignorar'){ obs=prompt('Por que ignorar este pedido? (ex.: pago por fora, pedido de teste)'); if(obs===null) return; }
+  await acaoSite('Salvando...',()=>sbRpc('nuvem_resolver',{p_order_id:id,p_acao:acao,p_obs:obs}));
+  carregarIntegracaoSite();
+}
+async function recarregarAposPedidoSite(){
+  try{ if(typeof _fetchAndApplyData==='function') await _fetchAndApplyData(); }catch(e){}
 }
 async function carregarVinculosSite(){
   const [lista,hist]=await Promise.all([
@@ -5137,7 +5301,7 @@ async function carregarVinculosSite(){
   _vinc.lista=lista||[]; _vinc.hist=hist||[]; _vinc.carregado=true;
 }
 function desenharVinculosSite(){
-  const el=document.getElementById('cfg-subview'); if(!el) return;
+  const el=document.getElementById('ns-vinc'); if(!el) return;
   const prods=[...db.produtos].sort((a,b)=>(a.nome||'').localeCompare(b.nome||'','pt-BR'));
   const porId=Object.fromEntries(prods.map(p=>[p.id,p]));
   const usados={}; _vinc.lista.forEach(r=>{ if(r.produto_id){ (usados[r.produto_id]=usados[r.produto_id]||[]).push(r.nuvem_id); } });
