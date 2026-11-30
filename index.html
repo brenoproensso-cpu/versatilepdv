@@ -548,6 +548,10 @@ tr.h-exp-row td{padding:0;background:var(--bg2)}
         <h1 class="greet">Acesse sua conta</h1>
         <div class="ufield"><label>Usuário</label><input id="lu" placeholder="Seu nome de usuário" onkeydown="if(event.key==='Enter')doLogin()" autocomplete="username"></div>
         <div class="ufield"><label>Senha</label><input id="lp" type="password" placeholder="••••••••••" onkeydown="if(event.key==='Enter')doLogin()" autocomplete="current-password"></div>
+        <label style="display:flex;align-items:center;gap:8px;font-size:13px;color:var(--text2);cursor:pointer;margin:4px 0 12px">
+          <input type="checkbox" id="lmanter" style="width:16px;height:16px;accent-color:var(--accent)">
+          Manter conectado neste aparelho
+        </label>
         <div id="lerr" class="hidden" style="color:var(--red);font-size:12px;margin-bottom:14px;padding:9px 11px;background:var(--reddim);border:1px solid var(--red);border-radius:var(--r);text-align:center"></div>
         <button class="btn primary big-btn" onclick="doLogin()">Entrar</button>
         <div class="fp-foot">Acesso restrito à equipe Versatile</div>
@@ -735,9 +739,22 @@ function temPerm(page){
   if(page==='financeiro') return podeVerFinanceiro();
   return !!getPerms(ses?.usuario)[page];
 }
+function ehBreno(){
+  return (ses?.usuario?.username||'').toLowerCase()==='brenop';
+}
+// Editar venda: Breno sempre; outros usuários só se liberados no cadastro (permissoes.editar_venda).
+function podeEditarVenda(){
+  const p=ses?.usuario?.permissoes||{};
+  return ehBreno()||p.editar_venda===1||p.editar_venda===true||p.editar_venda==='1';
+}
+function podeEditarEstaVenda(v){
+  if(!v||!podeEditarVenda()) return false;
+  return ehBreno()||(v.data&&localDate(v.data)===today());
+}
 let ses=null;
 let cart=[];
 let _finalizandoVenda=false;
+let _vendaEditando=null;
 let editId=null;
 let curPage='';
 let vendaCliId=null;
@@ -802,6 +819,7 @@ async function saveCliente(obj){
 }
 async function deleteCliente(id){await sbDelete('clientes','id=eq.'+id);db.clientes=db.clientes.filter(x=>x.id!==id);saveLocal();}
 async function sbRpc(fn,args){
+  if(fn!=='fn_minha_sessao') await garantirToken();
   const r=await fetch(SB_URL+'/rest/v1/rpc/'+fn,{method:'POST',headers:sbH(),body:JSON.stringify(args)});
   const txt=await r.text();
   let d=null;try{d=txt?JSON.parse(txt):null;}catch(e){}
@@ -810,8 +828,11 @@ async function sbRpc(fn,args){
 }
 // Número da venda, baixa de estoque e gravação acontecem numa única transação no banco:
 // ou grava tudo, ou nada (sem estoque baixado de venda que falhou).
+function vendaParaRow(obj){
+  return {data:obj.data,cliente_id:obj.clienteId||null,cliente_nome:obj.clienteNome||'',pgto:obj.pgto,recebido:obj.recebido,troco:obj.troco,modalidade:obj.modalidade,itens:obj.itens,subtotal:obj.subtotal,desconto:obj.desconto,total:obj.total,vendedor_nome:obj.vendedor,vendedor_id:obj.vendedorId||null,bandeira:obj.bandeira||null,parcelas:obj.parcelas||1,taxa_maquininha:obj.taxaMaquininha||0,valor_liquido:obj.valorLiquido,desconto_maquininha:obj.descontoMaquininha||0,veio_trafego:obj.veioTrafego||false,trafego_uf:obj.trafegoUf||null,pagamentos:obj.pagamentos||null};
+}
 async function registrarVenda(obj,baixarEstoque){
-  const row={data:obj.data,cliente_id:obj.clienteId||null,cliente_nome:obj.clienteNome||'',pgto:obj.pgto,recebido:obj.recebido,troco:obj.troco,modalidade:obj.modalidade,itens:obj.itens,subtotal:obj.subtotal,desconto:obj.desconto,total:obj.total,vendedor_nome:obj.vendedor,vendedor_id:obj.vendedorId||null,bandeira:obj.bandeira||null,parcelas:obj.parcelas||1,taxa_maquininha:obj.taxaMaquininha||0,valor_liquido:obj.valorLiquido,desconto_maquininha:obj.descontoMaquininha||0,veio_trafego:obj.veioTrafego||false,trafego_uf:obj.trafegoUf||null,pagamentos:obj.pagamentos||null,baixar_estoque:baixarEstoque};
+  const row={...vendaParaRow(obj),baixar_estoque:baixarEstoque};
   const salva=await sbRpc('registrar_venda',{p_venda:row});
   obj.id=salva.id;
   db.vendas.unshift({...obj});saveLocal();
@@ -1034,23 +1055,57 @@ async function doLogin(){
       return;
     }
     _authToken=authData.session.access_token;
-    ses={usuario:{id:user.id,nome:user.nome,username:user.username,role:user.role,ativo:user.ativo,criado:user.criado,permissoes:user.permissoes||null}};
-    await loadAll();
-    _lastRefreshAt=Date.now(); // acabou de carregar tudo fresco — evita recarregar de novo já de cara
-    document.getElementById('login-screen').classList.add('hidden');
-    document.getElementById('app').classList.remove('hidden');
-    document.getElementById('sb-name').textContent=ses.usuario.nome;
-    document.getElementById('sb-role').textContent=ses.usuario.role==='admin'?'Administrador':'Vendedor';
+    try{ localStorage.setItem(MANTER_KEY,document.getElementById('lmanter')?.checked?'1':'0'); }catch(e){}
+    await entrarNoApp(user);
     registrarAudit('LOGIN','Acesso ao sistema');
-    carregarAuditoria();
-    rtStart();
-    startAutoRefreshLoop();
-    buildNav();goTo('dashboard');
   }catch(e){
     showLoading(false);console.error('LOGIN:',e);
     err.textContent='Erro: '+e.message;err.style.color='var(--red)';err.classList.remove('hidden');
   }
   if(btn){btn.textContent='Entrar';btn.disabled=false;}
+}
+const MANTER_KEY='versatile_manter_conectado';
+async function entrarNoApp(user){
+  ses={usuario:{id:user.id,nome:user.nome,username:user.username,role:user.role,ativo:user.ativo,criado:user.criado,permissoes:user.permissoes||null}};
+  await loadAll();
+  _lastRefreshAt=Date.now(); // acabou de carregar tudo fresco — evita recarregar de novo já de cara
+  document.getElementById('login-screen').classList.add('hidden');
+  document.getElementById('app').classList.remove('hidden');
+  document.getElementById('sb-name').textContent=ses.usuario.nome;
+  document.getElementById('sb-role').textContent=ses.usuario.role==='admin'?'Administrador':'Vendedor';
+  carregarAuditoria();
+  rtStart();
+  startAutoRefreshLoop();
+  buildNav();goTo('dashboard');
+}
+// Ao abrir o PDV: se o aparelho está marcado como "manter conectado" e ainda tem sessão
+// válida, entra direto (o banco confirma que o usuário continua ativo). Senão, mostra o login.
+async function restaurarSessao(){
+  let manter='0';
+  try{ manter=localStorage.getItem(MANTER_KEY)||'0'; }catch(e){}
+  const chk=document.getElementById('lmanter');if(chk)chk.checked=manter==='1';
+  try{
+    const {data}=await _authClient.auth.getSession();
+    const session=data&&data.session;
+    if(!session) return;
+    if(manter!=='1'){ await _authClient.auth.signOut(); return; }
+    _authToken=session.access_token;
+    showLoading(true,'Entrando...');
+    const user=await sbRpc('fn_minha_sessao',{});
+    if(!user||!user.ativo){ showLoading(false); await _authClient.auth.signOut(); return; }
+    await entrarNoApp(user);
+    showLoading(false);
+  }catch(e){
+    showLoading(false);
+    console.warn('Não foi possível restaurar a sessão:',e.message);
+  }
+}
+// O token de acesso dura 1h; getSession renova quando venceu (ex.: aparelho ficou parado).
+async function garantirToken(){
+  try{
+    const {data}=await _authClient.auth.getSession();
+    if(data&&data.session) _authToken=data.session.access_token;
+  }catch(e){}
 }
 async function doLogout(){
   rtStop();
@@ -1254,6 +1309,7 @@ function goTo(pg){
   const item=NAV.find(n=>n.id===pg);
   if(item&&!item.roles.includes(ses.usuario.role)){notify('Acesso restrito','err');return;}
   if(pg==='financeiro'&&!podeVerFinanceiro()){notify('Acesso restrito','err');return;}
+  if(pg!=='venda'&&_vendaEditando){_vendaEditando=null;cart=[];vendaCliId=null;vendaCliNome='';}
   curPage=pg;
   closeSidebar();
   document.getElementById('page').style.padding='';
@@ -2006,6 +2062,28 @@ function pgVenda(){
         <span class="flex items-center gap-2">${icon('bag')} <span id="cmb-info">Carrinho vazio</span></span>
         <span class="cmb-total" id="cmb-total">R$ 0,00</span>
       </div>
+      ${_vendaEditando?`
+      <div id="edicao-banner" style="padding:10px 16px;background:var(--bg3);border-bottom:2px solid var(--gold);flex-shrink:0">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+          <span style="font-weight:700;display:flex;align-items:center;gap:6px">${icon('edit')} Editando venda ${_vendaEditando.id}</span>
+          <button class="btn xs" onclick="cancelarEdicaoVenda()">Cancelar edição</button>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px">
+          <div>
+            <label class="form-label">Vendedor</label>
+            <select class="form-control" id="ved-vendedor" style="height:34px;font-size:13px">
+              ${(()=>{const lista=db.usuarios.filter(u=>u.ativo||u.id===_vendaEditando.vendedorId);
+                const temOrig=lista.some(u=>u.id===_vendaEditando.vendedorId);
+                return (temOrig?'':`<option value="${_vendaEditando.vendedorId||''}" data-nome="${_vendaEditando.vendedor||''}" selected>${_vendaEditando.vendedor||'—'}</option>`)+
+                  lista.map(u=>`<option value="${u.id}" data-nome="${u.nome}" ${u.id===_vendaEditando.vendedorId?'selected':''}>${u.nome}</option>`).join('');})()}
+            </select>
+          </div>
+          <div>
+            <label class="form-label">Motivo (opcional)</label>
+            <input class="form-control" id="ved-motivo" placeholder="Ex: era crédito" style="height:34px;font-size:13px">
+          </div>
+        </div>
+      </div>`:''}
       <!-- Header carrinho -->
       <div style="padding:12px 16px;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;flex-shrink:0">
         <span class="drawer-handle-mobile" onclick="toggleCartMobile()"></span>
@@ -2094,7 +2172,7 @@ function pgVenda(){
               </select>
             </div>
           </div>
-          ${isAdmin()?`
+          ${isAdmin()&&!_vendaEditando?`
           <div style="margin-top:10px">
             <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text3);cursor:pointer">
               <input type="checkbox" id="usar-retroativa" onchange="toggleVendaRetroativa()" style="accent-color:var(--accent)">
@@ -2133,7 +2211,7 @@ function pgVenda(){
         </div>
         <button class="btn primary w-full" id="btn-finalizar-venda" onclick="finalizarVenda()"
           style="justify-content:center;padding:13px;font-size:16px;font-weight:700;margin-top:8px;letter-spacing:.5px">
-          ${icon('check')} FINALIZAR VENDA
+          ${icon('check')} ${_vendaEditando?'SALVAR ALTERAÇÕES':'FINALIZAR VENDA'}
         </button>
       </div>
     </div>
@@ -2143,6 +2221,68 @@ function pgVenda(){
   onPgChange();
   renderPCards();
   setupScrollCue('vscroll','vscroll-cue');
+  if(_vendaEditando) preencherFormEdicao();
+}
+
+// ============================================================
+// EDIÇÃO DE VENDA — reaproveita a tela de Nova Venda
+// ============================================================
+function abrirEdicaoVenda(id){
+  const v=db.vendas.find(x=>x.id===id);
+  if(!v){notify('Venda não encontrada','err');return;}
+  if(!podeEditarVenda()){notify('Você não tem permissão para editar vendas','err');return;}
+  if(!podeEditarEstaVenda(v)){notify('Vendas de dias anteriores só podem ser editadas pelo Breno','err');return;}
+  _vendaEditando=JSON.parse(JSON.stringify(v));
+  // Itens originais mantêm o preço cobrado na venda (não são repreçados pela forma de pagamento)
+  cart=(v.itens||[]).map(it=>({...it,ck:it.ck||(it.tam!=null&&it.tam!==''?`${it.id}__${it.tam}`:it.id),precoFixo:!it.avulso}));
+  vendaCliId=v.clienteId||null;vendaCliNome=v.clienteNome||'';
+  goTo('venda');
+}
+function cancelarEdicaoVenda(){
+  _vendaEditando=null;cart=[];vendaCliId=null;vendaCliNome='';
+  goTo('historico');
+}
+function setSel(id,val,disparar){
+  const el=document.getElementById(id);if(!el||val==null)return;
+  el.value=String(val);
+  if(disparar) el.dispatchEvent(new Event('change'));
+}
+// Quantidade que a própria venda em edição já tirou do estoque — continua disponível para ela.
+function qtdOrigEdicao(pid,tam){
+  if(!_vendaEditando) return 0;
+  return (_vendaEditando.itens||[]).filter(it=>!it.avulso&&it.id===pid&&String(it.tam??'')===String(tam??''))
+    .reduce((s,it)=>s+(Number(it.qtd)||0),0);
+}
+function preencherFormEdicao(){
+  const v=_vendaEditando;
+  setSel('v-modal',v.modalidade||'Presencial');
+  const split=v.pgto==='Misto'&&Array.isArray(v.pagamentos)&&v.pagamentos.length>=2;
+  const p1=split?v.pagamentos[0]:{forma:v.pgto,bandeira:v.bandeira,parcelas:v.parcelas};
+  setSel('vpgto',p1.forma,true);
+  setSel('v-bandeira',p1.bandeira,true);
+  setSel('v-parcelas',p1.parcelas);
+  if(split){
+    const chk=document.getElementById('usar-split');if(chk){chk.checked=true;toggleSplitPgto();}
+    const v1=document.getElementById('split-val1');if(v1)v1.value=v.pagamentos[0].valor_cobrado;
+    const p2=v.pagamentos[1];
+    setSel('split-pgto2',p2.forma,true);
+    setSel('split-bandeira',p2.bandeira,true);
+    setSel('split-parcelas',p2.parcelas);
+  }
+  const d=document.getElementById('vdesc');if(d)d.value=Number(v.desconto)||0;
+  const rec=document.getElementById('vrec');if(rec&&(p1.forma==='Dinheiro'))rec.value=Number(v.recebido)||'';
+  if(v.veioTrafego){
+    const t=document.getElementById('v-trafego');if(t){t.checked=true;toggleTrafegoPago();}
+    setSel('v-trafego-uf',v.trafegoUf||'');
+  }
+  const c=v.clienteId&&db.clientes.find(x=>x.id===v.clienteId);
+  if(c) selCli(c.id);
+  else if(v.clienteNome){
+    vendaCliNome=v.clienteNome;
+    const el=document.getElementById('vcsel');
+    if(el){el.style.display='inline-flex';el.innerHTML=icon('user')+` ${v.clienteNome} <span style="cursor:pointer;margin-left:5px" onclick="limpaCliVenda()">×</span>`;}
+  }
+  renderCart();
 }
 function toggleCartMobile(){
   const el=document.getElementById('venda-right');
@@ -2183,6 +2323,7 @@ function addCart(pid,tam){
   const ci=cart.find(x=>x.ck===ck);
   let disp;
   if(p.grade&&tam){const g=p.grade.find(x=>x.n===tam);disp=g?g.q:0;}else disp=p.qtd||0;
+  disp+=qtdOrigEdicao(pid,tam);
   if(ci){if(ci.qtd>=disp){notify('Estoque insuficiente','warn');return;}ci.qtd++;}
   else{
     const pgtoAtivo=document.getElementById('vpgto')?.value||'Dinheiro';
@@ -2197,7 +2338,7 @@ function recalcularPrecosCarrinho(){
   const pgto=document.getElementById('vpgto')?.value||'Dinheiro';
   let mudou=false;
   cart.forEach(ci=>{
-    if(ci.avulso)return;
+    if(ci.avulso||ci.precoFixo)return;
     const p=db.produtos.find(x=>x.id===ci.id);if(!p)return;
     const novo=precoPorForma(p,pgto);
     if(novo!==ci.preco){ci.preco=novo;mudou=true;}
@@ -2222,6 +2363,7 @@ function chgQty(i,d){
   const ci=cart[i];const p=db.produtos.find(x=>x.id===ci.id);
   let disp;
   if(p&&p.grade&&ci.tam){const g=p.grade.find(x=>x.n===ci.tam);disp=g?g.q:0;}else disp=p?p.qtd||0:99;
+  if(p) disp+=qtdOrigEdicao(ci.id,ci.tam);
   ci.qtd+=d;
   if(ci.qtd<=0)cart.splice(i,1);else if(ci.qtd>disp){ci.qtd=disp;notify('Estoque máximo','warn');}
   renderCart();
@@ -2676,6 +2818,7 @@ async function finalizarVenda(){
       const p=db.produtos.find(x=>x.id===ci.id);if(!p)continue;
       let disp;
       if(p.grade&&ci.tam){const g=p.grade.find(x=>x.n===ci.tam);disp=g?g.q:0;}else disp=p.qtd||0;
+      disp+=qtdOrigEdicao(ci.id,ci.tam);
       if(ci.qtd>disp){
         notify('Estoque insuficiente para "'+ci.nome+'"'+(ci.tam?' Nº'+ci.tam:'')+' — restam '+disp+'. Ajuste o carrinho.','err',6000);
         return;
@@ -2688,11 +2831,15 @@ async function finalizarVenda(){
   const tabelaKey=PRECOS_POR_FORMA_ATIVO?TABELA_KEY_POR_FORMA[formaRef]:null;
   const itensEnriquecidos=cart.map(ci=>{
     if(ci.avulso) return {...ci};
+    if(ci.precoFixo){const {precoFixo,...orig}=ci;return orig;}
     const p=db.produtos.find(x=>x.id===ci.id);
     return {...ci, tabela:tabelaKey||null, precoNormal:(p&&p.precoNormal!=null)?p.precoNormal:null};
   });
+  const ed=_vendaEditando;
+  const vedSel=document.getElementById('ved-vendedor');
+  const vedOpt=vedSel?vedSel.options[vedSel.selectedIndex]:null;
   const venda={
-    id:null,data:retroAtiva?retroDataISO:nowISO(),
+    id:ed?ed.id:null,data:ed?ed.data:(retroAtiva?retroDataISO:nowISO()),
     clienteId:vendaCliId||null,clienteNome:vendaCliNome||'',
     pgto:pgtoLabel,recebido,troco,
     modalidade:modal,
@@ -2705,8 +2852,10 @@ async function finalizarVenda(){
     descontoMaquininha:descontoMaquininhaFinal,
     itens:JSON.parse(JSON.stringify(itensEnriquecidos)),
     subtotal:subtotalFinal,desconto:desc,total:totalFinal,
-    vendedor:ses.usuario.nome,vendedorId:ses.usuario.id
+    vendedor:ed?(vedOpt?.dataset.nome||ed.vendedor):ses.usuario.nome,
+    vendedorId:ed?(vedSel?.value||ed.vendedorId||null):ses.usuario.id
   };
+  if(ed){ await salvarEdicaoVenda(venda); return; }
   const baixarEstoque=!(retroAtiva&&retroNaoEstoque);
   const idsProdutos=cart.filter(ci=>!ci.avulso).map(ci=>ci.id);
   let vendaSalva=false;
@@ -2741,6 +2890,51 @@ async function finalizarVenda(){
     _finalizandoVenda=false;
     if(btnFin){btnFin.disabled=false;btnFin.style.opacity='';btnFin.style.cursor='';}
   }
+}
+
+// Estoque, valores e lançamentos de caixa são ajustados no banco numa operação só (editar_venda).
+async function salvarEdicaoVenda(venda){
+  const ed=_vendaEditando;
+  const motivo=(document.getElementById('ved-motivo')?.value||'').trim();
+  const idsProdutos=[...(ed.itens||[]),...(venda.itens||[])].filter(i=>!i.avulso).map(i=>i.id);
+  let salvo=false;
+  try{
+    showLoading(true,'Salvando alterações...');
+    await sbRpc('editar_venda',{p_venda_id:venda.id,p_venda:{...vendaParaRow(venda),motivo}});
+    salvo=true;
+    const i=db.vendas.findIndex(x=>x.id===venda.id);
+    if(i>=0) db.vendas[i]={...db.vendas[i],...venda};
+    try{
+      const mvs=await sbGet('movimentos','venda_id=eq.'+encodeURIComponent(venda.id));
+      db.movimentos=db.movimentos.filter(m=>m.vendaId!==venda.id)
+        .concat(mvs.map(r=>({id:r.id,tipo:r.tipo,desc:r.descricao,val:parseFloat(r.val||0),data:r.data,vendaId:r.venda_id,categoria:r.categoria||null})))
+        .sort((a,b)=>b.data>a.data?1:-1);
+      await recarregarEstoqueProdutos(idsProdutos);
+    }catch(e){ console.warn('Venda alterada, mas não foi possível recarregar os dados:',e.message); }
+    registrarDiferencaEstoque(ed.itens||[],venda.itens||[],venda.id);
+    saveLocal();
+    showLoading(false);
+    registrarAudit('VENDA_EDITADA','Venda '+venda.id+' alterada — '+fmt(ed.total)+' → '+fmt(venda.total)+(motivo?' — '+motivo:''),
+      {antes:{total:ed.total,pgto:ed.pgto},depois:{total:venda.total,pgto:venda.pgto}});
+    notify('Venda '+venda.id+' alterada!');
+    _vendaEditando=null;cart=[];vendaCliId=null;vendaCliNome='';
+    goTo('historico');
+    currentReciboVenda=venda;
+    exibirModalRecibo(venda);
+  }catch(e){
+    showLoading(false);
+    notify(salvo?'Venda '+venda.id+' foi alterada, mas houve um erro na tela: '+e.message:'Alteração NÃO salva: '+e.message,'err',7000);
+    console.error('Edição error:',e);
+  }
+}
+function registrarDiferencaEstoque(antes,depois,vendaId){
+  const soma=arr=>{const m={};arr.filter(i=>!i.avulso&&i.id).forEach(i=>{const k=i.id+'|'+(i.tam??'');m[k]=(m[k]||0)+(Number(i.qtd)||0);});return m;};
+  const a=soma(antes),d=soma(depois);
+  new Set([...Object.keys(a),...Object.keys(d)]).forEach(k=>{
+    const delta=(d[k]||0)-(a[k]||0);if(!delta)return;
+    const [pid,tam]=k.split('|');
+    addMovEstoque(pid,delta>0?'VENDA':'CANCELAMENTO',-delta,'Edição da venda '+vendaId,tam||null);
+  });
 }
 
 // ============================================================
@@ -3043,7 +3237,7 @@ function genLinhasHist(arr){
       <td class="text-red">${v.desconto?fmt(v.desconto):'—'}</td>
       <td><strong class="text-gold">${fmt(v.total)}</strong></td>
       <td>${chips}</td>
-      <td><div class="flex gap-1"><button class="btn xs" onclick="imprimirReciboById('${v.id}')">${icon('printer')} Recibo</button>${(isAdmin()||temPerm('cancelar_venda'))?`<button class="btn xs danger" onclick="excluirVenda('${v.id}')" title="Cancelar venda e devolver estoque">↩ Cancelar</button>`:''}</div></td>
+      <td><div class="flex gap-1"><button class="btn xs" onclick="imprimirReciboById('${v.id}')">${icon('printer')} Recibo</button>${podeEditarEstaVenda(v)?`<button class="btn xs" onclick="abrirEdicaoVenda('${v.id}')" title="Corrigir pagamento, itens, desconto, cliente, vendedor ou tráfego">${icon('edit')} Editar</button>`:''}${(isAdmin()||temPerm('cancelar_venda'))?`<button class="btn xs danger" onclick="excluirVenda('${v.id}')" title="Cancelar venda e devolver estoque">↩ Cancelar</button>`:''}</div></td>
     </tr><tr class="h-exp-row"><td colspan="11"><div class="h-exp-inner" id="hexp-${v.id}"><div class="h-exp-content"><div class="h-exp-grid">${grid}</div></div></div></td></tr>`;
   }).join('');
 }
@@ -3621,6 +3815,12 @@ function renderUsers(){
         <div style="font-size:11px;letter-spacing:1px;text-transform:uppercase;color:var(--text3);font-weight:700;margin-bottom:10px">Permissões de Acesso</div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:4px" id="perm-checks"></div>
       </div>
+      <div id="perm-editar-venda-wrap" style="margin-bottom:12px">
+        <label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer">
+          <input type="checkbox" id="u-editar-venda" style="width:15px;height:15px;accent-color:var(--accent)">
+          Pode editar vendas <span style="font-size:11px;color:var(--text3)">(só vendas do dia; dias anteriores só o Breno)</span>
+        </label>
+      </div>
       <div class="modal-footer"><button class="btn" onclick="closeM('musr')">Cancelar</button><button class="btn primary" onclick="salvarUser()">${icon('save')} Salvar</button></div>
     </div>
   </div>`;
@@ -3664,6 +3864,10 @@ function openUserM(id){
       document.getElementById('ur').value=u.role;
       document.getElementById('uativo').value=String(u.ativo);
     }
+    const chkEd=document.getElementById('u-editar-venda');
+    if(chkEd) chkEd.checked=!!(u&&u.permissoes&&Number(u.permissoes.editar_venda)===1);
+    const wrapEd=document.getElementById('perm-editar-venda-wrap');
+    if(wrapEd) wrapEd.style.display=(u&&(u.username||'').toLowerCase()==='brenop')?'none':'block';
     togglePermEditor();
     openM('musr');
   },30);
@@ -3686,6 +3890,8 @@ function salvarUser(){
       permissoes[el.dataset.perm]=el.checked?1:0;
     });
   }
+  const chkEd=document.getElementById('u-editar-venda');
+  if(chkEd&&username!=='brenop') permissoes={...(permissoes||{}),editar_venda:chkEd.checked?1:0};
   const obj={
     id:editId||null,nome,username,
     senha:senha||null,
@@ -3834,6 +4040,7 @@ function buildReciboData(v){
 
 
 async function _fetchAndApplyData(){
+  await garantirToken();
   const erros = [];
   const resultados = {};
 
@@ -6533,6 +6740,7 @@ carregarTaxasConfig();
 (function(){ const c=getConfig(); PRECOS_POR_FORMA_ATIVO = c.precos_por_forma_ativo===true||c.precos_por_forma_ativo==='true'; })();
 aplicarCfgImpressao();
 if('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js');
+restaurarSessao();
 </script>
 </body>
 </html>
