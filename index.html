@@ -5223,6 +5223,7 @@ function desenharIntegracaoSite(){
         let acoes='';
         if(p.status==='pendente') acoes=`<div class="flex" style="gap:4px;flex-wrap:wrap">
           <button class="btn primary" onclick="reprocessarPedidoSite('${p.nuvem_order_id}')">${icon('refresh')} Tentar de novo</button>
+          <button class="btn" onclick="abrirEscolhaPedidoSite('${p.nuvem_order_id}')">${icon('edit')} Escolher produto e nº</button>
           <button class="btn" onclick="resolverPedidoSite('${p.nuvem_order_id}','manual')">Já lancei à mão</button>
           <button class="btn" onclick="resolverPedidoSite('${p.nuvem_order_id}','ignorar')">Ignorar</button></div>`;
         else if(p.cancelado_no_site&&!p.cancelamento_visto) acoes=`<button class="btn" onclick="resolverPedidoSite('${p.nuvem_order_id}','ciente_cancelamento')">${icon('check')} Ciente</button>`;
@@ -5288,6 +5289,62 @@ async function resolverPedidoSite(id,acao){
   if(acao==='manual'){ obs=prompt('Número da venda que você lançou no PDV (ex.: V0950). Pode deixar em branco.'); if(obs===null) return; }
   if(acao==='ignorar'){ obs=prompt('Por que ignorar este pedido? (ex.: pago por fora, pedido de teste)'); if(obs===null) return; }
   await acaoSite('Salvando...',()=>sbRpc('nuvem_resolver',{p_order_id:id,p_acao:acao,p_obs:obs}));
+  carregarIntegracaoSite();
+}
+// Registrar um pendente escolhendo, item a item, o produto do PDV e a numeração
+function abrirEscolhaPedidoSite(id){
+  const p=_ns.pedidos.find(x=>x.nuvem_order_id===id); if(!p) return;
+  const prods=[...db.produtos].sort((a,b)=>(a.nome||'').localeCompare(b.nome||'','pt-BR'));
+  const vinc=Object.fromEntries((_vinc.lista||[]).map(v=>[String(v.nuvem_id),v.produto_id]));
+  const old=document.getElementById('mescsite'); if(old) old.remove();
+  const bd=document.createElement('div'); bd.className='modal-backdrop'; bd.id='mescsite';
+  bd.innerHTML=`<div class="modal">
+    <div class="modal-header"><div class="modal-title">Pedido #${escV(p.numero)} — escolher produto e numeração</div>
+      <button class="modal-close" onclick="document.getElementById('mescsite')?.remove()">×</button></div>
+    <div class="text-xs text-dim" style="margin-bottom:10px">Para cada item do site, escolha o produto do PDV e a numeração que vai sair do estoque. Preço, pagamento, taxa, frete e UF continuam os do pedido. O vínculo do produto não muda (para isso use a lista de vínculos).</div>
+    ${(p.products||[]).map((it,i)=>{
+      const sel=vinc[String(it.product_id)]||'';
+      return `<div class="card" style="margin-bottom:10px;padding:12px">
+        <div style="font-weight:600;margin-bottom:6px">${escV(it.quantity>1?it.quantity+'× ':'')}${escV(it.name)}${it.variant_values&&it.variant_values[0]?' · nº '+escV(it.variant_values[0])+' no site':''}</div>
+        <div class="form-row col2">
+          <div class="form-group"><label class="form-label">Produto no PDV</label>
+            <select class="form-control" id="esc-prod-${i}" onchange="atualizarNumEscolha(${i},'')">
+              <option value="">— escolha —</option>${prods.map(x=>`<option value="${x.id}" ${x.id===sel?'selected':''}>${escV(x.nome)} (${Number(x.qtd)||0})</option>`).join('')}
+            </select></div>
+          <div class="form-group"><label class="form-label">Numeração</label>
+            <select class="form-control" id="esc-tam-${i}"></select></div>
+        </div></div>`;}).join('')}
+    <button class="btn primary w-full" onclick="confirmarEscolhaPedidoSite('${id}')">${icon('check')} Registrar venda</button>
+  </div>`;
+  document.body.appendChild(bd);
+  (p.products||[]).forEach((it,i)=>atualizarNumEscolha(i,(it.variant_values&&it.variant_values[0])||''));
+}
+function atualizarNumEscolha(i,preferido){
+  const pid=document.getElementById('esc-prod-'+i)?.value, el=document.getElementById('esc-tam-'+i); if(!el) return;
+  const prod=db.produtos.find(x=>x.id===pid);
+  const grade=(prod?.grade||[]);
+  if(!prod){ el.innerHTML='<option value="">—</option>'; return; }
+  if(!grade.length){ el.innerHTML=`<option value="">Sem numeração (estoque ${Number(prod.qtd)||0})</option>`; return; }
+  el.innerHTML=grade.map(g=>`<option value="${escV(g.n)}" ${String(g.n)===String(preferido)?'selected':''} ${Number(g.q)>0?'':'style="color:#999"'}>nº ${escV(g.n)} — ${Number(g.q)||0} em estoque</option>`).join('');
+  if(!grade.some(g=>String(g.n)===String(preferido))){ const comEst=grade.find(g=>Number(g.q)>0); if(comEst) el.value=String(comEst.n); }
+}
+async function confirmarEscolhaPedidoSite(id){
+  const p=_ns.pedidos.find(x=>x.nuvem_order_id===id); if(!p) return;
+  const itens=[];
+  for(let i=0;i<(p.products||[]).length;i++){
+    const pid=document.getElementById('esc-prod-'+i)?.value;
+    if(!pid) return notify('Escolha o produto do PDV para todos os itens.','warn');
+    itens.push({idx:i,produto_id:pid,tam:document.getElementById('esc-tam-'+i)?.value||null});
+  }
+  const r=await acaoSite('Registrando venda...',()=>sbRpc('nuvem_registrar_manual',{p_order_id:id,p_itens:itens}));
+  if(r){
+    if(r.status==='registrado'){
+      document.getElementById('mescsite')?.remove();
+      notify(`Pedido #${r.numero} registrado como venda ${r.venda_id}.`);
+      registrarAudit('PEDIDO_SITE_MANUAL',`Pedido #${r.numero} registrado escolhendo produto/numeração → ${r.venda_id}`,{itens});
+      await recarregarAposPedidoSite();
+    } else notify('Não registrou: '+(r.motivo||r.status),'warn',8000);
+  }
   carregarIntegracaoSite();
 }
 async function recarregarAposPedidoSite(){
