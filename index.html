@@ -1100,8 +1100,9 @@ async function avisarPedidosSite(){
     const st=await sbRpc('nuvem_status',{});
     if(!st) return;
     _ns.status=st;
-    const n=Number(st.pendentes||0), c=Number(st.cancelados_avisar||0);
-    if(n||c) notify(`Pedidos do site: ${n?n+' pendente(s)':''}${n&&c?' e ':''}${c?c+' cancelado(s) no site':''}. Veja em Configurações → Site (Nuvemshop).`,'warn',8000);
+    const n=Number(st.pendentes||0), c=Number(st.cancelados_avisar||0), k=st.carrinhos_ativo?Number(st.carrinhos_abertos||0):0;
+    const partes=[n?n+' pedido(s) pendente(s)':'',c?c+' pedido(s) cancelado(s) no site':'',k?k+' carrinho(s) abandonado(s) em aberto':''].filter(Boolean);
+    if(partes.length) notify(`Site: ${partes.join(', ')}. Veja em Configurações → Site (Nuvemshop).`,'warn',8000);
   }catch(e){}
 }
 // Ao abrir o PDV: se o aparelho está marcado como "manter conectado" e ainda tem sessão
@@ -5136,7 +5137,7 @@ function gradeTxt(p){
 async function renderVinculosSite(){
   const el=document.getElementById('cfg-subview');
   if(!isAdmin()){ el.innerHTML='<div class="card">Somente administradores.</div>'; return; }
-  el.innerHTML='<div id="ns-integ"></div><div id="ns-pedidos"></div><div id="ns-vinc"><div class="card">Carregando...</div></div>';
+  el.innerHTML='<div id="ns-integ"></div><div id="ns-pedidos"></div><div id="ns-carr"></div><div id="ns-vinc"><div class="card">Carregando...</div></div>';
   carregarIntegracaoSite();
   if(!_vinc.carregado){
     try{ await carregarVinculosSite(); }
@@ -5158,16 +5159,105 @@ async function chamarIntegracao(corpo){
 }
 async function carregarIntegracaoSite(){
   try{
-    const [st,peds]=await Promise.all([
+    const [st,peds,carr]=await Promise.all([
       sbRpc('nuvem_status',{}),
-      sbGet('nuvem_pedidos','limit=150','atualizado_em.desc','nuvem_order_id,numero,status,motivo,venda_id,cliente_nome,uf,pgto,parcelas,total,frete,taxa,pago_em,origem,tentativas,cancelado_no_site,cancelado_em,cancelamento_visto,resolvido_por,atualizado_em,pedido->products')
+      sbGet('nuvem_pedidos','limit=150','atualizado_em.desc','nuvem_order_id,numero,status,motivo,venda_id,cliente_nome,uf,pgto,parcelas,total,frete,taxa,pago_em,origem,tentativas,cancelado_no_site,cancelado_em,cancelamento_visto,resolvido_por,atualizado_em,pedido->products'),
+      sbGet('nuvem_carrinhos','limit=150','atualizado_site.desc','*').catch(()=>[])
     ]);
-    _ns.status=st; _ns.pedidos=peds||[];
+    _ns.status=st; _ns.pedidos=peds||[]; _ns.carrinhos=carr||[];
   }catch(e){
     const el=document.getElementById('ns-integ'); if(el) el.innerHTML='<div class="card">Erro ao carregar a integração: '+escV(e.message)+'</div>';
     return;
   }
   desenharIntegracaoSite();
+  desenharCarrinhosSite();
+}
+// ------------------------------------------------------------
+// CARRINHOS ABANDONADOS
+// ------------------------------------------------------------
+_ns.carrinhos=[]; _ns.filtroCarr='aberto';
+function haQuanto(iso){
+  if(!iso) return '';
+  const min=Math.max(0,Math.round((Date.now()-new Date(iso).getTime())/60000));
+  if(min<60) return `há ${min} min`;
+  const h=Math.round(min/60); if(h<48) return `há ${h} h`;
+  return `há ${Math.round(h/24)} dias`;
+}
+function foneWhats(t){
+  let d=String(t||'').replace(/\D/g,'');
+  if(!d) return '';
+  if(!d.startsWith('55') && (d.length===10||d.length===11)) d='55'+d;
+  return d;
+}
+function msgCarrinho(c){
+  const nome=(c.cliente_nome||'').trim().split(/\s+/)[0]||'';
+  const prods=(c.produtos||[]).map(p=>p.nome).join(', ');
+  return `Oi${nome?' '+nome:''}! Aqui é da Versatile Calçados 😊 Vi que você separou ${prods} no nosso site e não finalizou. Ficou alguma dúvida sobre numeração, frete ou pagamento? Seu carrinho continua salvo aqui: ${c.url||''}`;
+}
+function desenharCarrinhosSite(){
+  const el=document.getElementById('ns-carr'); if(!el) return;
+  const st=_ns.status||{}, lig=!!st.carrinhos_ativo, espera=st.carrinhos_espera_min||30;
+  const rot={aberto:'Aberto',contatado:'Contatado',comprou:'Comprou sozinho',recuperado:'Recuperado',descartado:'Descartado'};
+  const cont={aberto:0,contatado:0}; _ns.carrinhos.forEach(c=>{ if(cont[c.status]!==undefined) cont[c.status]++; });
+  const filtros=[['aberto',`Abertos (${cont.aberto})`],['contatado',`Contatados (${cont.contatado})`],['fechados','Comprou / recuperado'],['todos','Todos']];
+  const lista=_ns.carrinhos.filter(c=>_ns.filtroCarr==='todos'?true:_ns.filtroCarr==='fechados'?['comprou','recuperado'].includes(c.status):c.status===_ns.filtroCarr);
+  const fech=_ns.carrinhos.filter(c=>['comprou','recuperado'].includes(c.status)).length;
+  const recup=_ns.carrinhos.filter(c=>c.status==='recuperado').length;
+  el.innerHTML=`
+  <div class="card" style="margin-bottom:16px">
+    <div class="sec-title">${icon('bag')} Carrinhos abandonados</div>
+    <label style="font-size:13px;display:flex;gap:6px;align-items:center;margin-bottom:4px"><input type="checkbox" ${lig?'checked':''} onchange="cfgCarrinhosSite(this.checked)"> <strong>Avisar no celular</strong> quando um cliente abandonar o carrinho no site</label>
+    <div style="font-size:11px;color:var(--text3);margin-bottom:10px;line-height:1.5">O carrinho só aparece quando o cliente chega no checkout e preenche o contato. O aviso sai depois de <strong>${espera} minutos</strong> sem o cliente mexer no carrinho (para não avisar de quem ainda está pagando), uma vez por carrinho, nos aparelhos com notificação ativada. A busca roda de 10 em 10 minutos. Se o cliente compra no site, o carrinho sai da lista sozinho.</div>
+    <div class="flex" style="gap:6px;flex-wrap:wrap;margin-bottom:10px">
+      ${filtros.map(([id,lb])=>`<button class="btn ${_ns.filtroCarr===id?'primary':''}" onclick="_ns.filtroCarr='${id}';desenharCarrinhosSite()">${lb}</button>`).join('')}
+      <button class="btn" onclick="buscarCarrinhosAgora()">${icon('refresh')} Buscar agora</button>
+    </div>
+    ${fech?`<div style="font-size:12px;color:var(--text2);margin-bottom:8px">Nos carrinhos da lista: ${fech} viraram compra (${recup} depois de contato da equipe).</div>`:''}
+    <div class="table-wrap"><table>
+      <thead><tr><th>Cliente</th><th>Produtos</th><th>Total</th><th>Situação</th><th></th></tr></thead>
+      <tbody>${lista.map(c=>{
+        const fone=foneWhats(c.telefone);
+        const wa=fone?`https://wa.me/${fone}?text=${encodeURIComponent(msgCarrinho(c))}`:'';
+        const aberto=c.status==='aberto'||c.status==='contatado';
+        return `<tr>
+          <td><strong>${escV(c.cliente_nome||'')}</strong><div style="font-size:11px;color:var(--text3)">${escV(c.telefone||'sem telefone')}<br>${escV(c.email||'')}</div></td>
+          <td style="font-size:12px">${escV((c.produtos||[]).map(p=>(p.qtd>1?p.qtd+'× ':'')+p.nome).join(' + '))}</td>
+          <td style="font-size:12px">${fmtR(c.total)}<div style="color:var(--text3)">${escV(haQuanto(c.atualizado_site))}</div></td>
+          <td style="font-size:12px"><strong>${rot[c.status]||escV(c.status)}</strong>${c.contatado_por?`<div style="color:var(--text3)">por ${escV(c.contatado_por)}</div>`:''}${c.obs?`<div style="color:var(--text3)">${escV(c.obs)}</div>`:''}</td>
+          <td><div class="flex" style="gap:4px;flex-wrap:wrap">
+            ${wa&&aberto?`<a class="btn primary" href="${wa}" target="_blank" rel="noopener" onclick="marcarCarrinhoSite('${c.checkout_id}','contatado',null,true)">${icon('chat')} WhatsApp</a>`:''}
+            ${c.url&&aberto?`<button class="btn" onclick="copiarLinkCarrinho('${c.checkout_id}')">Copiar link</button>`:''}
+            ${aberto?`<button class="btn" onclick="marcarCarrinhoSite('${c.checkout_id}','recuperado')">${icon('check')} Comprou</button>
+                      <button class="btn" onclick="marcarCarrinhoSite('${c.checkout_id}','descartado')">Descartar</button>`
+                    :`<button class="btn" onclick="marcarCarrinhoSite('${c.checkout_id}','aberto')">Reabrir</button>`}
+          </div></td></tr>`;
+      }).join('')||'<tr><td colspan="5" style="text-align:center;color:var(--text3)">Nenhum carrinho aqui</td></tr>'}</tbody>
+    </table></div>
+  </div>`;
+}
+async function cfgCarrinhosSite(v){
+  if(v&&!confirm('Ligar o aviso de carrinho abandonado?\n\nOs aparelhos com notificação ativada vão receber um aviso para cada carrinho abandonado a partir de agora.')){ desenharCarrinhosSite(); return; }
+  await acaoSite('Salvando...',()=>sbRpc('nuvem_carrinhos_configurar',{p_ativo:!!v}));
+  if(v) await acaoSite('Buscando carrinhos...',()=>chamarIntegracao({acao:'carrinhos_sincronizar'}));
+  carregarIntegracaoSite();
+}
+async function buscarCarrinhosAgora(){
+  const r=await acaoSite('Buscando carrinhos no site...',()=>chamarIntegracao({acao:'carrinhos_sincronizar'}));
+  if(r?.ok) notify(`Busca concluída: ${r.lidos||0} carrinho(s) lido(s), ${r.novos||0} novo(s).`);
+  carregarIntegracaoSite();
+}
+async function marcarCarrinhoSite(id,status,obs,silencioso){
+  if(status==='descartado'){ obs=prompt('Motivo (opcional): ex. sem interesse, número errado'); if(obs===null) return; }
+  try{
+    await sbRpc('nuvem_carrinho_marcar',{p_id:id,p_status:status,p_obs:obs||null});
+    if(!silencioso) notify('Carrinho atualizado.');
+  }catch(e){ notify(e.message,'err',6000); }
+  carregarIntegracaoSite();
+}
+async function copiarLinkCarrinho(id){
+  const c=_ns.carrinhos.find(x=>x.checkout_id===id); if(!c?.url) return;
+  try{ await navigator.clipboard.writeText(c.url); notify('Link do carrinho copiado.'); }
+  catch(e){ prompt('Copie o link:',c.url); }
 }
 function itensPedidoTxt(p){
   return (p.products||[]).map(i=>`${i.quantity>1?i.quantity+'× ':''}${i.name}${(i.variant_values&&i.variant_values[0])?' nº'+i.variant_values[0]:''}`).join(' + ');

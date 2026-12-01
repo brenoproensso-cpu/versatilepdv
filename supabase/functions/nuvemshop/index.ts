@@ -91,7 +91,11 @@ async function tratarWebhook(evento: string, id: string) {
 
 async function sincronizar() {
   const cfg = await interno();
-  if (cfg.ativo !== "true" || !cfg.ativado_em) return { ok: true, ignorado: "integração desligada" };
+  if (cfg.ativo !== "true" || !cfg.ativado_em) {
+    let carrinhos: any = null;
+    try { carrinhos = await sincronizarCarrinhos(); } catch (e) { carrinhos = { erro: (e as Error).message }; }
+    return { ok: true, ignorado: "integração desligada", carrinhos };
+  }
   const ativado = new Date(cfg.ativado_em);
   const desde = new Date(Math.max(ativado.getTime(), Date.now() - 3 * 86400000)).toISOString();
 
@@ -116,7 +120,54 @@ async function sincronizar() {
     try { const r = await cancelado(o); if (r?.status !== "desconhecido" && r?.status !== "ja_marcado") resultados.push({ numero: o.number, ...r }); }
     catch (e) { resultados.push({ numero: o.number, erro: (e as Error).message }); }
   }
-  return { ok: true, verificados: pagos.length, resultados };
+  let carrinhos: any = null;
+  try { carrinhos = await sincronizarCarrinhos(); } catch (e) { carrinhos = { erro: (e as Error).message }; }
+  return { ok: true, verificados: pagos.length, resultados, carrinhos };
+}
+
+// ---------- carrinhos abandonados ----------
+async function listarCarrinhos(desdeIso: string) {
+  const todos: any[] = [];
+  for (let page = 1; page <= 5; page++) {
+    const r = await ns(`/checkouts?created_at_min=${encodeURIComponent(desdeIso)}&per_page=50&page=${page}`);
+    if (r.status === 404) break;
+    if (!r.ok) throw new Error(`Nuvemshop GET /checkouts [${r.status}] ${(await r.text()).slice(0, 200)}`);
+    const lote = await r.json();
+    if (!Array.isArray(lote) || lote.length === 0) break;
+    todos.push(...lote);
+    if (lote.length < 50) break;
+  }
+  return todos;
+}
+
+async function sincronizarCarrinhos(forcar = false) {
+  const cfg = await interno();
+  if (!forcar && cfg.carrinhos_ativo !== "true") return { ok: true, ignorado: "carrinhos desligado" };
+  const desde = new Date(Date.now() - 3 * 86400000).toISOString();
+  const lista = await listarCarrinhos(desde);
+  let novos = 0, avisados = 0;
+  for (const c of lista) {
+    const { data, error } = await admin.rpc("nuvem_carrinho_registrar", { p_checkout: c });
+    if (error) { console.error("carrinho", c?.id, error.message); continue; }
+    if (data?.novo) novos++;
+    if (data?.avisado) avisados++;
+  }
+  return { ok: true, lidos: lista.length, novos, avisados };
+}
+
+// leitura de teste: não grava nada, devolve um resumo
+async function lerCarrinhos() {
+  const lista = await listarCarrinhos(new Date(Date.now() - 7 * 86400000).toISOString());
+  return {
+    ok: true, total: lista.length,
+    campos: lista[0] ? Object.keys(lista[0]).sort() : [],
+    amostra: lista.slice(0, 5).map((c) => ({
+      id: c.id, criado: c.created_at, atualizado: c.updated_at,
+      tem_email: !!c.contact_email, tem_fone: !!(c.contact_phone || c.billing_phone || c.shipping_phone),
+      total: c.total, itens: (c.products || []).map((p: any) => `${p.quantity}x ${p.name}`),
+      tem_link: !!c.abandoned_checkout_url,
+    })),
+  };
 }
 
 async function simular(limite: number) {
@@ -198,6 +249,8 @@ Deno.serve(async (req) => {
       case "ligar":
         if (!nomeAdmin) return json({ erro: "Somente administradores." }, 401);
         return json(await ligar(nomeAdmin));
+      case "carrinhos_ler": return json(await lerCarrinhos());
+      case "carrinhos_sincronizar": return json(await sincronizarCarrinhos(true));
       case "testar": {
         const r = await ns(`/store`);
         return json({ ok: r.ok, status: r.status });
