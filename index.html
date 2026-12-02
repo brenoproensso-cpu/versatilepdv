@@ -751,6 +751,7 @@ function podeVerFinanceiro(){
 }
 function temPerm(page){
   if(page==='financeiro') return podeVerFinanceiro();
+  if(page==='site') return isAdmin();
   return !!getPerms(ses?.usuario)[page];
 }
 function ehBreno(){
@@ -1103,7 +1104,7 @@ async function avisarPedidosSite(){
     // Carrinhos abandonados não entram neste aviso: eles já chegam como notificação no celular.
     const n=Number(st.pendentes||0), c=Number(st.cancelados_avisar||0);
     const partes=[n?n+' pedido(s) pendente(s)':'',c?c+' pedido(s) cancelado(s) no site':''].filter(Boolean);
-    if(partes.length) notify(`Site: ${partes.join(', ')}. Veja em Configurações → Site (Nuvemshop).`,'warn',8000);
+    if(partes.length) notify(`Site: ${partes.join(', ')}. Veja no menu Site (Nuvemshop).`,'warn',8000);
   }catch(e){}
 }
 // Ao abrir o PDV: se o aparelho está marcado como "manter conectado" e ainda tem sessão
@@ -1270,6 +1271,7 @@ const NAV=[
   {id:'relatorios',ic:'folder',lb:'Relatórios',roles:['admin']},
   {id:'auditoria',ic:'search',lb:'Auditoria',roles:['admin']},
   {id:'configuracoes',ic:'gear',lb:'Configurações',roles:['admin']},
+  {id:'site',ic:'cloud',lb:'Site (Nuvemshop)',roles:['admin']},
   {id:'trocas',ic:'exchange',lb:'Trocas',roles:['admin','vendedor']},
 ];
 // --- NAV REORDER com drag-and-drop ---
@@ -1337,16 +1339,17 @@ function goTo(pg){
   const item=NAV.find(n=>n.id===pg);
   if(item&&!item.roles.includes(ses.usuario.role)){notify('Acesso restrito','err');return;}
   if(pg==='financeiro'&&!podeVerFinanceiro()){notify('Acesso restrito','err');return;}
+  if(pg==='site'&&!isAdmin()){notify('Acesso restrito','err');return;}
   if(pg!=='venda'&&_vendaEditando){_vendaEditando=null;cart=[];vendaCliId=null;vendaCliNome='';}
   curPage=pg;
   closeSidebar();
   document.getElementById('page').style.padding='';
   document.querySelectorAll('.nav-item').forEach(el=>el.classList.remove('active'));
   const ni=document.getElementById('ni-'+pg);if(ni)ni.classList.add('active');
-  const titles={dashboard:'Painel',venda:'Nova Venda',estoque:'Estoque',clientes:'Clientes',historico:'Histórico de Vendas',caixa:'Fechamento de Caixa',ranking:'Ranking',vendedores:'Comissões por Vendedor',financeiro:'Financeiro',usuarios:'Usuários',relatorios:'Relatórios',auditoria:'Auditoria — Movimentações',configuracoes:'Configurações',trocas:'Trocas de Produtos'};
+  const titles={dashboard:'Painel',venda:'Nova Venda',estoque:'Estoque',clientes:'Clientes',historico:'Histórico de Vendas',caixa:'Fechamento de Caixa',ranking:'Ranking',vendedores:'Comissões por Vendedor',financeiro:'Financeiro',usuarios:'Usuários',relatorios:'Relatórios',auditoria:'Auditoria — Movimentações',configuracoes:'Configurações',site:'Site (Nuvemshop)',trocas:'Trocas de Produtos'};
   document.getElementById('tbar-title').textContent=titles[pg]||pg;
   document.getElementById('tbar-actions').innerHTML='<button class="btn" onclick="abrirModalMeta()">'+icon('target')+' Definir Metas</button>';
-  ({dashboard:pgDashboard,venda:pgVenda,estoque:pgEstoque,clientes:pgClientes,historico:pgHistorico,caixa:pgCaixa,ranking:pgRanking,vendedores:pgVendedores,financeiro:pgFinanceiro,usuarios:pgUsuarios,relatorios:pgRelatorios,auditoria:pgAuditoria,configuracoes:pgConfiguracoes,trocas:pgTrocas})[pg]?.();
+  ({dashboard:pgDashboard,venda:pgVenda,estoque:pgEstoque,clientes:pgClientes,historico:pgHistorico,caixa:pgCaixa,ranking:pgRanking,vendedores:pgVendedores,financeiro:pgFinanceiro,usuarios:pgUsuarios,relatorios:pgRelatorios,auditoria:pgAuditoria,configuracoes:pgConfiguracoes,site:pgSite,trocas:pgTrocas})[pg]?.();
 }
 
 // ============================================================
@@ -5085,7 +5088,6 @@ const CFG_TABS=[
   {id:'impressao',ic:'printer',lb:'Impressão'},
   {id:'cupons',ic:'ticket',lb:'Cupons'},
   {id:'categorias',ic:'layers',lb:'Categorias'},
-  {id:'site',ic:'exchange',lb:'Site (Nuvemshop)',soAdmin:true},
 ];
 let _cfgTab='sistema';
 function cfgTabsVisiveis(){ return CFG_TABS.filter(t=>!t.soAdmin||isAdmin()); }
@@ -5118,7 +5120,6 @@ function renderConfiguracoesShell(){
     impressao:renderCfgImpressao,
     cupons:renderCupons,
     categorias:renderCategorias,
-    site:renderVinculosSite,
   })[_cfgTab]?.();
 }
 
@@ -5127,6 +5128,12 @@ function renderConfiguracoesShell(){
 // Cada produto do site aponta para um produto do PDV. É por esse vínculo que a
 // venda do site baixa o estoque certo. O nome no site nunca é alterado aqui.
 // ============================================================
+// Página própria do menu: Site (Nuvemshop) — integração, pedidos, carrinhos e vínculos
+function pgSite(){
+  document.getElementById('tbar-actions').innerHTML='';
+  document.getElementById('page').innerHTML='<div id="cfg-subview"></div>';
+  renderVinculosSite();
+}
 let _vinc={lista:[],hist:[],filtro:'',soSemVinculo:false,carregado:false};
 const SITE_URL='https://versatilecalcados.com.br/produtos/';
 function escV(t){return String(t??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
