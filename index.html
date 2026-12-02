@@ -1092,20 +1092,6 @@ async function entrarNoApp(user){
   rtStart();
   startAutoRefreshLoop();
   buildNav();goTo('dashboard');
-  avisarPedidosSite();
-}
-// Avisa o administrador, ao entrar, se há pedidos do site esperando ação
-async function avisarPedidosSite(){
-  if(!isAdmin()) return;
-  try{
-    const st=await sbRpc('nuvem_status',{});
-    if(!st) return;
-    _ns.status=st;
-    // Carrinhos abandonados não entram neste aviso: eles já chegam como notificação no celular.
-    const n=Number(st.pendentes||0), c=Number(st.cancelados_avisar||0);
-    const partes=[n?n+' pedido(s) pendente(s)':'',c?c+' pedido(s) cancelado(s) no site':''].filter(Boolean);
-    if(partes.length) notify(`Site: ${partes.join(', ')}. Veja no menu Site (Nuvemshop).`,'warn',8000);
-  }catch(e){}
 }
 // Ao abrir o PDV: se o aparelho está marcado como "manter conectado" e ainda tem sessão
 // válida, entra direto (o banco confirma que o usuário continua ativo). Senão, mostra o login.
