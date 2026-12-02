@@ -627,17 +627,20 @@ async function sbGet(t,f,o,s){
   return r.json();
 }
 async function sbPost(t,b){
+  await garantirToken();
   const r=await fetch(SB_URL+'/rest/v1/'+t,{method:'POST',headers:sbH({'Prefer':'return=representation'}),body:JSON.stringify(b)});
   if(!r.ok){const e=await r.text();throw new Error('POST '+t+' ['+r.status+']: '+e.slice(0,120));}
   const d=await r.json();return Array.isArray(d)?d[0]:d;
 }
 async function sbPatch(t,f,b){
+  await garantirToken();
   // Aceita qualquer filtro: 'id=eq.xxx', 'chave=eq.xxx', etc.
   if(!f){console.warn('sbPatch: filtro vazio para',t);return;}
   const r=await fetch(SB_URL+'/rest/v1/'+t+'?'+f,{method:'PATCH',headers:sbH({'Prefer':'return=representation'}),body:JSON.stringify(b)});
   if(!r.ok){const e=await r.text();throw new Error('PATCH '+t+' ['+r.status+']: '+e.slice(0,120));}
 }
 async function sbDelete(t,f){
+  await garantirToken();
   const r=await fetch(SB_URL+'/rest/v1/'+t+'?'+f,{method:'DELETE',headers:sbH()});
   if(!r.ok){const e=await r.text();throw new Error('DELETE '+t+' ['+r.status+']: '+e.slice(0,120));}
 }
@@ -834,12 +837,21 @@ async function saveCliente(obj){
 }
 async function deleteCliente(id){await sbDelete('clientes','id=eq.'+id);db.clientes=db.clientes.filter(x=>x.id!==id);saveLocal();}
 async function sbRpc(fn,args){
-  if(fn!=='fn_minha_sessao') await garantirToken();
-  const r=await fetch(SB_URL+'/rest/v1/rpc/'+fn,{method:'POST',headers:sbH(),body:JSON.stringify(args)});
-  const txt=await r.text();
-  let d=null;try{d=txt?JSON.parse(txt):null;}catch(e){}
-  if(!r.ok) throw new Error((d&&d.message)||('Erro '+r.status+' em '+fn));
-  return d;
+  const precisaLogin=fn!=='fn_minha_sessao';
+  if(precisaLogin) await garantirToken();
+  for(let tentativa=1;;tentativa++){
+    const r=await fetch(SB_URL+'/rest/v1/rpc/'+fn,{method:'POST',headers:sbH(),body:JSON.stringify(args)});
+    const txt=await r.text();
+    let d=null;try{d=txt?JSON.parse(txt):null;}catch(e){}
+    if(r.ok) return d;
+    const msg=(d&&d.message)||('Erro '+r.status+' em '+fn);
+    // Recusa por falta de login: o banco não executou nada, então é seguro renovar e tentar de novo uma vez
+    if(precisaLogin&&ehErroDeLogin(r.status,msg)){
+      if(tentativa===1&&await garantirToken(true)) continue;
+      throw new Error(MSG_SESSAO_EXPIRADA);
+    }
+    throw new Error(msg);
+  }
 }
 // Número da venda, baixa de estoque e gravação acontecem numa única transação no banco:
 // ou grava tudo, ou nada (sem estoque baixado de venda que falhou).
@@ -1116,12 +1128,25 @@ async function restaurarSessao(){
   }
 }
 // O token de acesso dura 1h; getSession renova quando venceu (ex.: aparelho ficou parado).
-async function garantirToken(){
+// Garante que as próximas chamadas ao banco vão com o login válido.
+// Renova o acesso quando está vencido ou perto de vencer; devolve false se não há mais login.
+async function garantirToken(forcar){
   try{
-    const {data}=await _authClient.auth.getSession();
-    if(data&&data.session) _authToken=data.session.access_token;
-  }catch(e){}
+    let {data}=await _authClient.auth.getSession();
+    let s=data&&data.session;
+    const venceEm=s&&s.expires_at?s.expires_at*1000-Date.now():0;
+    if(forcar||!s||venceEm<120000){
+      const r=await _authClient.auth.refreshSession();
+      if(r&&r.data&&r.data.session) s=r.data.session;
+    }
+    _authToken=s?s.access_token:null;
+    return !!s;
+  }catch(e){ return !!_authToken; }
 }
+function ehErroDeLogin(status,msg){
+  return status===401||/permission denied|JWT|jwt expired|not authorized/i.test(msg||'');
+}
+const MSG_SESSAO_EXPIRADA='Sua conexão com o sistema expirou. Saia e entre de novo no PDV (nada foi gravado).';
 async function doLogout(){
   rtStop();
   stopAutoRefreshLoop();
