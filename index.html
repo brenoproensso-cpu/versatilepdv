@@ -1100,8 +1100,9 @@ async function avisarPedidosSite(){
     const st=await sbRpc('nuvem_status',{});
     if(!st) return;
     _ns.status=st;
-    const n=Number(st.pendentes||0), c=Number(st.cancelados_avisar||0), k=st.carrinhos_ativo?Number(st.carrinhos_abertos||0):0;
-    const partes=[n?n+' pedido(s) pendente(s)':'',c?c+' pedido(s) cancelado(s) no site':'',k?k+' carrinho(s) abandonado(s) em aberto':''].filter(Boolean);
+    // Carrinhos abandonados não entram neste aviso: eles já chegam como notificação no celular.
+    const n=Number(st.pendentes||0), c=Number(st.cancelados_avisar||0);
+    const partes=[n?n+' pedido(s) pendente(s)':'',c?c+' pedido(s) cancelado(s) no site':''].filter(Boolean);
     if(partes.length) notify(`Site: ${partes.join(', ')}. Veja em Configurações → Site (Nuvemshop).`,'warn',8000);
   }catch(e){}
 }
