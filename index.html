@@ -5186,7 +5186,7 @@ async function carregarEnvios(){
   try{
     const [l,a,m,c]=await Promise.all([
       sbGet('envios','limit=3000','data_criacao.desc.nullslast','*'),
-      sbGet('envio_avisos','limit=10000','avisado_em.desc','envio_id,tipo_aviso,avisado_em,avisado_por'),
+      sbGet('envio_avisos','limit=10000','avisado_em.desc','envio_id,tipo_aviso,avisado_em,avisado_por,pulado'),
       sbGet('envio_modelos_mensagem','','ordem.asc','*'),
       sbGet('envio_config','','','chave,valor')
     ]);
@@ -5203,8 +5203,11 @@ async function carregarEnvios(){
 // ---------- dados auxiliares ----------
 function vendaDoEnvio(e){ return e.venda_id?(db.vendas||[]).find(v=>v.id===e.venda_id):null; }
 function clienteDoEnvio(e){ const v=vendaDoEnvio(e); return v&&v.clienteId?(db.clientes||[]).find(c=>c.id===v.clienteId):null; }
-function foneDoEnvio(e){ return foneWhats(e.telefone||clienteDoEnvio(e)?.whatsapp||''); }
-function nomeDoEnvio(e){ return e.nome||vendaDoEnvio(e)?.clienteNome||''; }
+function foneDoEnvio(e){ return foneWhats(e.telefone_manual||e.telefone||clienteDoEnvio(e)?.whatsapp||''); }
+function nomeBonito(n){
+  return String(n||'').trim().toLowerCase().split(/\s+/).map((w,i)=>i>0&&['da','de','do','das','dos','e'].includes(w)?w:w.charAt(0).toUpperCase()+w.slice(1)).join(' ');
+}
+function nomeDoEnvio(e){ return nomeBonito(e.nome||vendaDoEnvio(e)?.clienteNome||''); }
 function modeloDoEnvio(e){
   const v=vendaDoEnvio(e);
   if(v&&(v.itens||[]).length) return v.itens.map(i=>i.nome).filter(Boolean).join(' + ');
@@ -5222,7 +5225,7 @@ function linkRastreio(e){
 function textoAviso(e,tipo){
   const m=_env.modelos.find(x=>x.tipo_aviso===tipo); if(!m) return '';
   const vars={nome:primeiroNome(nomeDoEnvio(e)),modelo:modeloDoEnvio(e)||'seu pedido',transportadora:e.transportadora||'transportadora',
-    codigo:e.codigo_rastreio||'',link_rastreio:linkRastreio(e),cupom:_env.cfg.cupom||''};
+    codigo:e.codigo_rastreio||'',link_rastreio:linkRastreio(e),cupom:_env.cfg.cupom||'',ultimo_evento:e.ultimo_evento||ENV_ST[e.status_atual]||''};
   return m.texto.replace(/\{(\w+)\}/g,(s,k)=>k in vars?vars[k]:s).replace(/Oi, !/g,'Oi!');
 }
 function comprouDepois(e){
@@ -5252,13 +5255,30 @@ function avisoPendente(e){
     const d=difDias(diaBR(e.data_entrega),h);
     for(const t of ['recompra','troca','pos_entrega','entregue']){
       const j=ENV_JANELA[t];
-      if(d<j.de||d>j.ate||av[t]) continue;
+      if(d>=j.de&&av[t]) return null; // esta etapa já foi tratada (avisada ou pulada): as anteriores ficam para trás
+      if(d<j.de||d>j.ate) continue;
       if(t==='pos_entrega'&&d<3&&!av.entregue) continue;
       if(t==='recompra'&&comprouDepois(e)) return null;
       return t;
     }
   }
   return null;
+}
+// mensagem ao cliente sugerida para cada tipo de alerta (null = só conversa livre)
+function tipoMsgAlerta(e){
+  if(e.status_atual==='tentativa_falha') return 'tentativa_falha';
+  if(e.status_atual==='aguardando_retirada') return 'aguardando_retirada';
+  if(e.status_atual==='devolvido') return null;
+  return 'atraso';
+}
+function dicaAlerta(e){
+  const plat=ENV_PLAT[e.plataforma]||'plataforma';
+  if(e.status_atual==='tentativa_falha') return 'Confirme com o cliente o endereço completo e se terá alguém para receber. A transportadora costuma tentar de novo ou deixar para retirada.';
+  if(e.status_atual==='aguardando_retirada') return 'Avise o cliente para retirar logo: se passar do prazo, o pacote volta para a loja.';
+  if(e.status_atual==='devolvido') return 'Combine com o cliente: reenvio (nova etiqueta) ou estorno. Confira se o pacote já chegou de volta.';
+  if(e.status_atual==='problema') return 'Abra uma reclamação no '+plat+' e avise o cliente que está sendo verificado.';
+  if(e.plataforma==='manual') return 'Consulte o rastreio no site da transportadora e, se precisar, abra reclamação com ela.';
+  return 'Abra uma reclamação no '+plat+' se passar de 5 dias úteis parado, e avise o cliente que já está sendo acompanhado.';
 }
 function motivoAlerta(e){
   if(semCodigoOculto(e)||e.status_atual==='cancelado') return null;
@@ -5299,16 +5319,26 @@ function linhaEnvioResumo(e){
     <div style="font-size:12px;color:var(--text2)">${escV(mod||'—')}</div>
     <div style="font-size:11px;color:var(--text3)">${escV(ENV_PLAT[e.plataforma]||e.plataforma)} · ${escV(e.transportadora||'—')} · ${e.codigo_rastreio?`<a href="${escV(linkRastreio(e))}" target="_blank" rel="noopener">${escV(e.codigo_rastreio)}</a>`:'sem código'}</div>
     <div style="font-size:11px;color:var(--text3)">${escV(e.ultimo_evento||ENV_ST[e.status_atual]||'')} · ${escV(haQuanto(e.ultimo_evento_em||e.atualizado_em))}</div>
+    <div style="font-size:11px;color:var(--text2)">${escV(localPrevisaoEnvio(e))}</div>
   </div>`;
+}
+function localPrevisaoEnvio(e){
+  const loc=[e.cidade?nomeBonito(e.cidade):'',e.uf].filter(Boolean).join('/');
+  let prev='';
+  if(e.status_atual==='entregue'&&e.data_entrega) prev='entregue em '+fmtDiaE(diaBR(e.data_entrega));
+  else if(!e.finalizado&&e.prazo_prometido) prev=(e.prazo_prometido<hojeEnv()?'prazo era ':'chega até ')+fmtDiaE(e.prazo_prometido);
+  return [loc,prev].filter(Boolean).join(' · ');
 }
 function botoesAviso(e,tipo){
   const fone=foneDoEnvio(e), txt=textoAviso(e,tipo), k=e.id+'-'+tipo;
   const wa=fone?`https://wa.me/${fone}?text=${encodeURIComponent(txt)}`:'';
   return `<div class="flex" style="gap:4px;flex-wrap:wrap;align-items:center">
     ${wa?`<a class="btn ${_env.clicados[k]?'':'primary'}" href="${wa}" target="_blank" rel="noopener" onclick="_env.clicados['${k}']=1;setTimeout(desenharEnvios,300)">${icon('chat')} WhatsApp</a>`
-        :`<span class="text-xs" style="color:var(--red)">sem telefone</span>`}
+        :`<button class="btn" style="color:var(--red)" onclick="telefoneEnvio(${e.id})">${icon('plus')} Adicionar telefone</button>`}
     <button class="btn ${_env.clicados[k]?'primary':''}" onclick="marcarAvisoEnvio(${e.id},'${tipo}')">${icon('check')} Marcar como avisado</button>
     <button class="btn" title="Ver / editar o texto" onclick="abrirTextoAviso(${e.id},'${tipo}')">${icon('edit')}</button>
+    <button class="btn" title="Não vou mandar este aviso" onclick="pularAvisoEnvio(${e.id},'${tipo}')">Pular</button>
+    ${_env.clicados[k]?`<div class="text-xs" style="flex-basis:100%;color:var(--amber)">Enviou no WhatsApp? Agora toque em "Marcar como avisado".</div>`:''}
   </div>`;
 }
 function desenharFilaEnvios(){
@@ -5325,7 +5355,16 @@ function desenharFilaEnvios(){
         ${linhaEnvioResumo(e)}${botoesAviso(e,g.id)}</div>`).join('')}
     </div>`;
   }).join('');
-  el.innerHTML=(nAl?`<div class="card" style="margin-bottom:14px;border-color:var(--red)"><strong style="color:var(--red)">${icon('alert')} ${nAl} envio(s) pedem atenção</strong> <span class="text-xs text-dim">(atraso, parado, tentativa falha, retirada, devolução)</span> <button class="btn xs" onclick="_env.aba='alertas';desenharEnvios()">Ver alertas</button></div>`:'')+
+  const total=Object.values(grupos).reduce((s,l)=>s+l.length,0), h=hojeEnv(), porQuem={}; let feitos=0, pulados=0;
+  Object.values(_env.av).forEach(o=>Object.values(o).forEach(a=>{ if(a.tipo_aviso==='alerta'||diaBR(a.avisado_em)!==h||a.texto_enviado==='(marcado em lote)') return;
+    if(a.pulado){ pulados++; return; } feitos++; const q=a.avisado_por||'—'; porQuem[q]=(porQuem[q]||0)+1; }));
+  const prog=`<div class="card" style="margin-bottom:14px;padding:12px 16px"><div class="flex" style="gap:14px;flex-wrap:wrap;align-items:center">
+    <span><strong style="font-size:18px;color:var(--green)">${feitos}</strong> avisado(s) hoje</span>
+    <span><strong style="font-size:18px">${total}</strong> faltam</span>
+    ${pulados?`<span class="text-dim">${pulados} pulado(s)</span>`:''}
+    ${Object.keys(porQuem).length?`<span class="text-xs text-dim">${Object.entries(porQuem).map(([q,n])=>escV(q)+': '+n).join(' · ')}</span>`:''}
+  </div><div class="text-xs text-dim" style="margin-top:4px">O botão WhatsApp só abre a conversa com o texto pronto. Depois de enviar, toque em "Marcar como avisado".</div></div>`;
+  el.innerHTML=prog+(nAl?`<div class="card" style="margin-bottom:14px;border-color:var(--red)"><strong style="color:var(--red)">${icon('alert')} ${nAl} envio(s) pedem atenção</strong> <span class="text-xs text-dim">(atraso, parado, tentativa falha, retirada, devolução)</span> <button class="btn xs" onclick="_env.aba='alertas';desenharEnvios()">Ver alertas</button></div>`:'')+
     (html||`<div class="card" style="text-align:center;color:var(--text3)">${icon('check')} Nenhum cliente para avisar agora.</div>`);
 }
 function desenharAlertasEnvios(){
@@ -5333,17 +5372,22 @@ function desenharAlertasEnvios(){
   const lista=_env.lista.map(e=>({e,m:motivoAlerta(e)})).filter(x=>x.m);
   el.innerHTML=`<div class="card">
     <div class="sec-title">${icon('alert')} Alertas internos</div>
-    <div class="text-xs text-dim" style="margin-bottom:8px">Para a equipe resolver (não é mensagem automática ao cliente). "Visto" tira da lista até o envio ter movimentação nova.</div>
+    <div class="text-xs text-dim" style="margin-bottom:8px">Para a equipe resolver. "Visto / resolvido" tira da lista até o envio ter movimentação nova. Marcar o cliente como avisado também resolve o alerta.</div>
     ${lista.map(({e,m})=>{
-      const fone=foneDoEnvio(e);
-      return `<div class="flex" style="gap:10px;flex-wrap:wrap;align-items:center;padding:10px 0;border-top:1px solid var(--border)">
+      const fone=foneDoEnvio(e), tm=tipoMsgAlerta(e), ja=tm?(_env.av[e.id]||{})[tm]:null;
+      const wa=fone?`https://wa.me/${fone}`+(tm?`?text=${encodeURIComponent(textoAviso(e,tm))}`:''):'';
+      return `<div style="padding:10px 0;border-top:1px solid var(--border)"><div class="flex" style="gap:10px;flex-wrap:wrap;align-items:center">
         ${linhaEnvioResumo(e)}
-        <div style="flex:0 1 220px;font-size:12px"><span class="badge ${ENV_COR[e.status_atual]||'red'}">${escV(ENV_ST[e.status_atual]||e.status_atual)}</span><div style="color:var(--red);margin-top:4px">${escV(m)}</div></div>
+        <div style="flex:0 1 220px;font-size:12px"><span class="badge ${ENV_COR[e.status_atual]||'red'}">${escV(ENV_ST[e.status_atual]||e.status_atual)}</span><div style="color:var(--red);margin-top:4px">${escV(m)}</div>
+          ${ja&&!ja.pulado?`<div style="color:var(--green);margin-top:3px">cliente avisado ${escV(haQuanto(ja.avisado_em))}</div>`:''}</div>
         <div class="flex" style="gap:4px;flex-wrap:wrap">
-          ${fone?`<a class="btn" href="https://wa.me/${fone}" target="_blank" rel="noopener">${icon('chat')} Falar com cliente</a>`:''}
+          ${wa?`<a class="btn" href="${wa}" target="_blank" rel="noopener">${icon('chat')} ${tm?'WhatsApp':'Falar com cliente'}</a>`:`<button class="btn" style="color:var(--red)" onclick="telefoneEnvio(${e.id})">${icon('plus')} Adicionar telefone</button>`}
+          ${tm?`<button class="btn" title="Ver / editar o texto" onclick="abrirTextoAviso(${e.id},'${tm}')">${icon('edit')}</button>
+                <button class="btn" onclick="marcarAvisoEnvio(${e.id},'${tm}')">${icon('check')} Marcar cliente avisado</button>`:''}
           <button class="btn" onclick="verEnvio(${e.id})">Histórico</button>
           <button class="btn primary" onclick="marcarAvisoEnvio(${e.id},'alerta')">${icon('check')} Visto / resolvido</button>
-        </div></div>`;}).join('')||'<div style="text-align:center;color:var(--text3);padding:10px">Nenhum alerta.</div>'}
+        </div></div>
+        <div class="text-xs" style="margin-top:6px;color:var(--text2)">${icon('alert')} <strong>O que fazer:</strong> ${escV(dicaAlerta(e))}</div></div>`;}).join('')||'<div style="text-align:center;color:var(--text3);padding:10px">Nenhum alerta.</div>'}
   </div>`;
 }
 function filtrarListaEnvios(){
@@ -5383,7 +5427,7 @@ function desenharListaEnvios(){
     <div class="table-wrap"><table>
       <thead><tr><th>Cliente / produto</th><th>Envio</th><th>Status</th><th>Datas</th><th></th></tr></thead>
       <tbody>${lista.slice(0,300).map(e=>{
-        const av=Object.keys(_env.av[e.id]||{}).filter(t=>t!=='alerta');
+        const avO=_env.av[e.id]||{}, av=Object.keys(avO).filter(t=>t!=='alerta'&&!avO[t].pulado), pul=Object.keys(avO).filter(t=>avO[t].pulado);
         const aberto=_env.abertos[e.id];
         return `<tr>
         <td><strong>${escV(nomeDoEnvio(e)||'(sem nome)')}</strong><div style="font-size:11px;color:var(--text3)">${escV(modeloDoEnvio(e)||'')}</div>
@@ -5391,7 +5435,9 @@ function desenharListaEnvios(){
         <td style="font-size:12px">${escV(ENV_PLAT[e.plataforma]||e.plataforma)}<div>${escV(e.transportadora||'—')}</div><div>${e.codigo_rastreio?`<a href="${escV(linkRastreio(e))}" target="_blank" rel="noopener">${escV(e.codigo_rastreio)}</a>`:'<span class="text-dim">sem código</span>'}</div></td>
         <td style="font-size:12px"><span class="badge ${ENV_COR[e.status_atual]||''}">${escV(ENV_ST[e.status_atual]||e.status_atual)}</span>${e.atrasado&&!e.finalizado?' <span class="badge red">atrasado</span>':''}
           <div style="color:var(--text3);margin-top:3px">${escV(e.ultimo_evento||'')}</div><div style="color:var(--text3)">${escV(haQuanto(e.ultimo_evento_em||e.atualizado_em))}</div>
-          ${av.length?`<div style="color:var(--green);margin-top:3px">avisado: ${av.map(t=>escV((_env.modelos.find(m=>m.tipo_aviso===t)||{}).titulo||t)).join(', ')}</div>`:''}</td>
+          ${av.length?`<div style="color:var(--green);margin-top:3px">avisado: ${av.map(t=>escV((_env.modelos.find(m=>m.tipo_aviso===t)||{}).titulo||t)).join(', ')}</div>`:''}
+          ${pul.length?`<div style="color:var(--text3);margin-top:3px">pulado: ${pul.map(t=>escV((_env.modelos.find(m=>m.tipo_aviso===t)||{}).titulo||t)).join(', ')}</div>`:''}
+          ${foneDoEnvio(e)?'':`<div style="margin-top:3px"><a href="#" style="color:var(--red)" onclick="telefoneEnvio(${e.id});return false">+ adicionar telefone</a></div>`}</td>
         <td style="font-size:11px;color:var(--text2);white-space:nowrap">Criado ${fmtDiaE(diaBR(e.data_criacao))}<br>Postado ${fmtDiaE(diaBR(e.data_postagem))}<br>Prazo ${fmtDiaE(e.prazo_prometido)}<br>Entregue ${fmtDiaE(diaBR(e.data_entrega))}</td>
         <td><div class="flex" style="gap:4px;flex-direction:column">
           <button class="btn xs" onclick="verEnvio(${e.id})">${aberto?'Fechar':'Histórico'}</button>
@@ -5411,7 +5457,7 @@ function timelineEnvio(e){
   return `<div style="font-size:12px">
     ${evs.length?evs.map(x=>`<div style="display:flex;gap:10px;padding:3px 0"><span style="color:var(--text3);white-space:nowrap">${fmtDiaHora(x.data_evento)}</span><span><strong>${escV(x.descricao)}</strong>${x.local?' · '+escV(x.local):''}</span></div>`).join('')
       :'<div class="text-dim">Sem eventos detalhados (essa plataforma só informa postado/entregue).</div>'}
-    ${av.length?`<div style="margin-top:8px;color:var(--green)">${av.map(a=>`Aviso "${escV((_env.modelos.find(m=>m.tipo_aviso===a.tipo_aviso)||{}).titulo||a.tipo_aviso)}" marcado em ${fmtDiaHora(a.avisado_em)}${a.avisado_por?' por '+escV(a.avisado_por):''} <a href="#" onclick="desmarcarAvisoEnvio(${e.id},'${a.tipo_aviso}');return false" style="color:var(--text3)">(desfazer)</a>`).join('<br>')}</div>`:''}
+    ${av.length?`<div style="margin-top:8px;color:var(--green)">${av.map(a=>`${a.tipo_aviso==='alerta'?'Alerta visto':a.pulado?'Aviso pulado: "'+escV((_env.modelos.find(m=>m.tipo_aviso===a.tipo_aviso)||{}).titulo||a.tipo_aviso)+'"'+(a.texto_enviado?' ('+escV(a.texto_enviado)+')':''):'Aviso "'+escV((_env.modelos.find(m=>m.tipo_aviso===a.tipo_aviso)||{}).titulo||a.tipo_aviso)+'"'} em ${fmtDiaHora(a.avisado_em)}${a.avisado_por?' por '+escV(a.avisado_por):''} <a href="#" onclick="desmarcarAvisoEnvio(${e.id},'${a.tipo_aviso}');return false" style="color:var(--text3)">(desfazer)</a>`).join('<br>')}</div>`:''}
   </div>`;
 }
 async function verEnvio(id){
@@ -5441,7 +5487,7 @@ function desenharIndicadoresEnvios(){
   const comPrazo=entregues.filter(e=>e.prazo_prometido);
   const atrasEnt=comPrazo.filter(e=>diaBR(e.data_entrega)>e.prazo_prometido).length;
   const atrasAgora=validos.filter(e=>!e.finalizado&&e.atrasado).length;
-  const comAviso=criados.filter(e=>Object.keys(_env.av[e.id]||{}).some(t=>t!=='alerta')).length;
+  const comAviso=criados.filter(e=>Object.values(_env.av[e.id]||{}).some(a=>a.tipo_aviso!=='alerta'&&!a.pulado)).length;
   const pct=(a,b)=>b?Math.round(a*100/b)+'%':'—';
   // envios por mês (últimos 6 meses)
   const meses=[]; { const [y,m]=h.split('-').map(Number); for(let i=5;i>=0;i--){ const d=new Date(Date.UTC(y,m-1-i,1)); const mi=d.toISOString().slice(0,10); const mf=new Date(Date.UTC(d.getUTCFullYear(),d.getUTCMonth()+1,0)).toISOString().slice(0,10); meses.push({mi,mf:mf>h?h:mf}); } }
@@ -5487,7 +5533,7 @@ function desenharMensagensEnvios(){
   </div>
   <div class="card">
     <div class="sec-title">${icon('chat')} Modelos de mensagem</div>
-    <div class="text-xs text-dim" style="margin-bottom:10px">Variáveis: {nome} (primeiro nome), {modelo}, {transportadora}, {codigo}, {link_rastreio}, {cupom}. O texto é só montado aqui; quem envia é você, pelo WhatsApp do aparelho.</div>
+    <div class="text-xs text-dim" style="margin-bottom:10px">Variáveis: {nome} (primeiro nome), {modelo}, {transportadora}, {codigo}, {link_rastreio}, {cupom}, {ultimo_evento} (última informação do rastreio). O texto é só montado aqui; quem envia é você, pelo WhatsApp do aparelho.</div>
     ${_env.modelos.map(m=>`<div class="form-group"><label class="form-label">${escV(m.titulo)}</label>
       <textarea class="form-control" id="env-mod-${m.tipo_aviso}" rows="4">${escV(m.texto)}</textarea>
       <div class="flex" style="gap:6px;margin-top:4px;align-items:center"><button class="btn primary xs" onclick="salvarModeloEnvio('${m.tipo_aviso}')">${icon('save')} Salvar</button>
@@ -5516,7 +5562,30 @@ async function marcarAvisoEnvio(id,tipo,texto){
   const e=_env.lista.find(x=>x.id===id); if(!e) return;
   const txt=texto!=null?texto:(tipo==='alerta'?null:textoAviso(e,tipo));
   const r=await acaoEnvio('Salvando...',()=>sbRpc('envio_marcar_avisado',{p_envio_id:id,p_tipo:tipo,p_texto:txt}));
-  if(r){ (_env.av[id]=_env.av[id]||{})[tipo]={envio_id:id,tipo_aviso:tipo,avisado_em:new Date().toISOString(),avisado_por:ses?.usuario?.nome||''}; desenharEnvios(); }
+  if(r){
+    (_env.av[id]=_env.av[id]||{})[tipo]={envio_id:id,tipo_aviso:tipo,avisado_em:new Date().toISOString(),avisado_por:ses?.usuario?.nome||'',pulado:false,texto_enviado:txt};
+    // avisar o cliente sobre o problema também resolve o alerta (até ter movimentação nova)
+    if(['tentativa_falha','aguardando_retirada','atraso'].includes(tipo)&&motivoAlerta(e)){
+      try{ await sbRpc('envio_marcar_avisado',{p_envio_id:id,p_tipo:'alerta',p_texto:null}); _env.av[id].alerta={envio_id:id,tipo_aviso:'alerta',avisado_em:new Date().toISOString()}; }catch(err){}
+    }
+    desenharEnvios();
+  }
+}
+async function pularAvisoEnvio(id,tipo){
+  const e=_env.lista.find(x=>x.id===id); if(!e) return;
+  const titulo=(_env.modelos.find(m=>m.tipo_aviso===tipo)||{}).titulo||tipo;
+  const mot=prompt(`Pular o aviso "${titulo}" para ${nomeDoEnvio(e)||'este cliente'}?\nEle sai da fila e NÃO conta como avisado.\n\nMotivo (opcional): ex. retirou na loja, já conversamos`);
+  if(mot===null) return;
+  const r=await acaoEnvio('Salvando...',()=>sbRpc('envio_pular_aviso',{p_envio_id:id,p_tipo:tipo,p_motivo:mot.trim()||null}));
+  if(r){ (_env.av[id]=_env.av[id]||{})[tipo]={envio_id:id,tipo_aviso:tipo,avisado_em:new Date().toISOString(),avisado_por:ses?.usuario?.nome||'',pulado:true,texto_enviado:mot.trim()||null}; desenharEnvios(); }
+}
+async function telefoneEnvio(id,valor){
+  const e=_env.lista.find(x=>x.id===id); if(!e) return false;
+  const v=valor!=null?valor:prompt(`WhatsApp de ${nomeDoEnvio(e)||'cliente'} (DDD + número):`,e.telefone_manual||e.telefone||'');
+  if(v===null) return false;
+  const r=await acaoEnvio('Salvando telefone...',()=>sbRpc('envio_salvar_telefone',{p_envio_id:id,p_telefone:v}));
+  if(r){ e.telefone_manual=v.replace(/\D/g,'')||null; notify(e.telefone_manual?'Telefone salvo.':'Telefone removido.'); desenharEnvios(); return true; }
+  return false;
 }
 async function desmarcarAvisoEnvio(id,tipo){
   if(!confirm('Desfazer a marcação deste aviso? Ele volta para a fila se ainda estiver no prazo.')) return;
@@ -5543,7 +5612,7 @@ function abrirTextoAviso(id,tipo){
     <div class="form-group"><label class="form-label">Telefone</label><input class="form-control" id="envtxt-fone" value="${escV(fone)}" placeholder="DDD + número"></div>
     <div class="form-group"><label class="form-label">Texto (só para este envio; o modelo não muda)</label><textarea class="form-control" id="envtxt-texto" rows="7">${escV(textoAviso(e,tipo))}</textarea></div>
     <div class="flex" style="gap:6px;flex-wrap:wrap">
-      <button class="btn primary" onclick="(()=>{const f=foneWhats(document.getElementById('envtxt-fone').value);if(!f){notify('Informe o telefone.','err');return;}window.open('https://wa.me/'+f+'?text='+encodeURIComponent(document.getElementById('envtxt-texto').value),'_blank','noopener');})()">${icon('chat')} Abrir WhatsApp</button>
+      <button class="btn primary" onclick="(()=>{const raw=document.getElementById('envtxt-fone').value,f=foneWhats(raw);if(!f){notify('Informe o telefone.','err');return;}if(f!=='${escV(fone)}')telefoneEnvio(${id},raw);window.open('https://wa.me/'+f+'?text='+encodeURIComponent(document.getElementById('envtxt-texto').value),'_blank','noopener');})()">${icon('chat')} Abrir WhatsApp</button>
       <button class="btn" onclick="(async()=>{const t=document.getElementById('envtxt-texto').value;try{await navigator.clipboard.writeText(t);notify('Texto copiado.');}catch(err){prompt('Copie o texto:',t);}})()">Copiar texto</button>
       <button class="btn" onclick="(async()=>{const t=document.getElementById('envtxt-texto').value;document.getElementById('menvtxt')?.remove();await marcarAvisoEnvio(${id},'${tipo}',t);})()">${icon('check')} Marcar como avisado</button>
     </div></div>`;
