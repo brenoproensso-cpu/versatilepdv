@@ -5148,7 +5148,7 @@ function renderConfiguracoesShell(){
 // as tabelas, monta a fila de avisos do dia e abre o WhatsApp com o texto pronto.
 // ============================================================
 let _env={lista:[],av:{},modelos:[],cfg:{},aba:'fila',carregado:false,ocupado:false,abertos:{},eventos:{},clicados:{},
-  f:{status:'ativos',plat:'',transp:'',ini:'',fim:'',busca:'',semCodigo:false},ind:{ini:'',fim:''}};
+  f:{grupo:'andamento',plat:'',transp:'',ini:'',fim:'',busca:'',semCodigo:false},ind:{ini:'',fim:''}};
 const ENV_ST={etiqueta_gerada:'Etiqueta gerada',postado:'Postado',em_transito:'Em trânsito',saiu_para_entrega:'Saiu para entrega',
   tentativa_falha:'Tentativa de entrega falhou',aguardando_retirada:'Aguardando retirada',entregue:'Entregue',devolvido:'Devolvido',cancelado:'Cancelado',problema:'Problema'};
 const ENV_COR={etiqueta_gerada:'',postado:'blue',em_transito:'blue',saiu_para_entrega:'amber',tentativa_falha:'red',aguardando_retirada:'amber',entregue:'green',devolvido:'red',cancelado:'',problema:'red'};
@@ -5310,7 +5310,7 @@ function desenharEnvios(){
     :horasSem>9?`<div class="card" style="margin-bottom:10px;border-color:var(--amber)"><strong style="color:var(--amber)">${icon('clock')} A leitura automática não roda desde ${ult?fmtDiaHora(ult):'—'}</strong>
       <div class="text-xs text-dim" style="margin-top:4px">Os status podem estar atrasados. Toque em "Atualizar agora"; se continuar, me avise.</div></div>`:'';
   const nFila=_env.lista.filter(e=>avisoPendente(e)).length, nAl=_env.lista.filter(e=>motivoAlerta(e)).length;
-  const abas=[['fila',`Fila de hoje (${nFila})`],['alertas',`Alertas (${nAl})`],['todos','Todos os envios'],['indicadores','Indicadores'],['mensagens','Mensagens']];
+  const abas=[['fila',`Fila de hoje (${nFila})`],['alertas',`Alertas (${nAl})`],['todos','Envios por status'],['indicadores','Indicadores'],['mensagens','Mensagens']];
   el.innerHTML=`
   <div class="flex" style="gap:6px;flex-wrap:wrap;margin-bottom:10px;align-items:center">
     ${abas.map(([id,lb])=>`<button class="btn ${_env.aba===id?'primary':''}" onclick="_env.aba='${id}';desenharEnvios()">${lb}</button>`).join('')}
@@ -5400,13 +5400,38 @@ function desenharAlertasEnvios(){
         <div class="text-xs" style="margin-top:6px;color:var(--text2)">${icon('alert')} <strong>O que fazer:</strong> ${escV(dicaAlerta(e))}</div></div>`;}).join('')||'<div style="text-align:center;color:var(--text3);padding:10px">Nenhum alerta.</div>'}
   </div>`;
 }
-function filtrarListaEnvios(){
+// grupos da visão por status (ordem de exibição)
+const ENV_GRUPOS_ST=[
+  {id:'aguardando',tit:'Aguardando postagem',cor:'',dica:'Etiqueta gerada, pacote ainda não entregue à transportadora.'},
+  {id:'recem',tit:'Recém postados',cor:'blue',dica:'Postados nas últimas 48 horas.'},
+  {id:'transito',tit:'Em trânsito',cor:'blue',dica:'A caminho, dentro do prazo.'},
+  {id:'saiu',tit:'Saiu para entrega',cor:'amber',dica:'Com o entregador hoje.'},
+  {id:'atencao',tit:'Precisa de atenção',cor:'red',dica:'Atrasado, tentativa de entrega falhou, aguardando retirada ou problema.'},
+  {id:'entregue',tit:'Entregues',cor:'green',dica:''},
+  {id:'devolvido',tit:'Devolvidos',cor:'red',dica:'Voltaram para a loja.'},
+  {id:'cancelado',tit:'Cancelados',cor:'',dica:'Etiquetas canceladas.'},
+];
+const ENV_ANDAMENTO=['aguardando','recem','transito','saiu','atencao'];
+function grupoEnvio(e){
+  const st=e.status_atual;
+  if(st==='cancelado') return 'cancelado';
+  if(st==='devolvido') return 'devolvido';
+  if(st==='entregue') return 'entregue';
+  if(['tentativa_falha','aguardando_retirada','problema'].includes(st)||(e.atrasado&&!e.finalizado)) return 'atencao';
+  if(st==='saiu_para_entrega') return 'saiu';
+  if(st==='etiqueta_gerada') return 'aguardando';
+  const base=e.data_postagem||e.data_criacao;
+  return base&&(Date.now()-new Date(base).getTime())<48*3600000?'recem':'transito';
+}
+function filtrarListaEnvios(semGrupo){
   const f=_env.f, b=f.busca.trim().toLowerCase();
   return _env.lista.filter(e=>{
     if(!f.semCodigo&&semCodigoOculto(e)) return false;
-    if(f.status==='ativos'&&(e.finalizado||e.status_atual==='cancelado')) return false;
-    if(f.status==='atrasados'&&!e.atrasado) return false;
-    if(f.status&&!['ativos','atrasados'].includes(f.status)&&e.status_atual!==f.status) return false;
+    if(!semGrupo){
+      const g=grupoEnvio(e);
+      if(f.grupo==='andamento'){ if(!ENV_ANDAMENTO.includes(g)) return false; }
+      else if(f.grupo&&f.grupo!=='todos'&&g!==f.grupo) return false;
+    }
     if(f.plat&&e.plataforma!==f.plat) return false;
     if(f.transp&&(e.transportadora||'').toLowerCase()!==f.transp) return false;
     const d=diaBR(e.data_criacao||e.criado_em);
@@ -5415,28 +5440,7 @@ function filtrarListaEnvios(){
     return true;
   });
 }
-function desenharListaEnvios(){
-  const el=document.getElementById('env-aba'), f=_env.f;
-  const transps=[...new Set(_env.lista.map(e=>(e.transportadora||'').toLowerCase()).filter(Boolean))].sort();
-  const lista=filtrarListaEnvios();
-  const opt=(v,l,s)=>`<option value="${v}" ${s===v?'selected':''}>${l}</option>`;
-  el.innerHTML=`<div class="card">
-    <div class="form-row" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr));margin-bottom:8px">
-      <div class="form-group" style="margin:0"><label class="form-label">Status</label><select class="form-control" onchange="_env.f.status=this.value;desenharListaEnvios()">
-        ${opt('ativos','Em andamento',f.status)}${opt('','Todos',f.status)}${opt('atrasados','Atrasados',f.status)}${Object.entries(ENV_ST).map(([k,v])=>opt(k,v,f.status)).join('')}</select></div>
-      <div class="form-group" style="margin:0"><label class="form-label">Plataforma</label><select class="form-control" onchange="_env.f.plat=this.value;desenharListaEnvios()">
-        ${opt('','Todas',f.plat)}${Object.entries(ENV_PLAT).map(([k,v])=>opt(k,v,f.plat)).join('')}</select></div>
-      <div class="form-group" style="margin:0"><label class="form-label">Transportadora</label><select class="form-control" onchange="_env.f.transp=this.value;desenharListaEnvios()">
-        ${opt('','Todas',f.transp)}${transps.map(t=>opt(escV(t),escV(t),f.transp)).join('')}</select></div>
-      <div class="form-group" style="margin:0"><label class="form-label">Criado de</label><input type="date" class="form-control" value="${f.ini}" onchange="_env.f.ini=this.value;desenharListaEnvios()"></div>
-      <div class="form-group" style="margin:0"><label class="form-label">até</label><input type="date" class="form-control" value="${f.fim}" onchange="_env.f.fim=this.value;desenharListaEnvios()"></div>
-      <div class="form-group" style="margin:0"><label class="form-label">Buscar</label><input class="form-control" id="env-busca" placeholder="nome, código, venda..." value="${escV(f.busca)}" oninput="_env.f.busca=this.value;clearTimeout(_env._tb);_env._tb=setTimeout(()=>{desenharListaEnvios();const i=document.getElementById('env-busca');if(i){i.focus();i.setSelectionRange(i.value.length,i.value.length);}},350)"></div>
-    </div>
-    <label class="text-xs" style="display:flex;gap:6px;align-items:center;margin-bottom:8px"><input type="checkbox" ${f.semCodigo?'checked':''} onchange="_env.f.semCodigo=this.checked;desenharListaEnvios()"> Mostrar etiquetas sem código (pendentes ou canceladas antes de postar)</label>
-    <div class="text-xs text-dim" style="margin-bottom:6px">${lista.length} envio(s)</div>
-    <div class="table-wrap"><table>
-      <thead><tr><th>Cliente / produto</th><th>Envio</th><th>Status</th><th>Datas</th><th></th></tr></thead>
-      <tbody>${lista.slice(0,300).map(e=>{
+function linhaTabEnvio(e){
         const avO=_env.av[e.id]||{}, av=Object.keys(avO).filter(t=>t!=='alerta'&&!avO[t].pulado), pul=Object.keys(avO).filter(t=>avO[t].pulado);
         const aberto=_env.abertos[e.id];
         return `<tr>
@@ -5455,9 +5459,70 @@ function desenharListaEnvios(){
           ${e.plataforma==='manual'?`<button class="btn xs" onclick="statusManualEnvio(${e.id})">Mudar status</button>`:''}
         </div></td></tr>
         ${aberto?`<tr><td colspan="5" style="background:var(--bg2)">${timelineEnvio(e)}</td></tr>`:''}`;
-      }).join('')||'<tr><td colspan="5" style="text-align:center;color:var(--text3)">Nenhum envio com esses filtros</td></tr>'}</tbody>
-    </table></div>
-    ${lista.length>300?'<div class="text-xs text-dim" style="margin-top:6px">Mostrando os 300 mais recentes. Use os filtros para achar os demais.</div>':''}
+}
+function cartaoEnvio(e){
+  const avO=_env.av[e.id]||{}, av=Object.keys(avO).filter(t=>t!=='alerta'&&!avO[t].pulado);
+  const aberto=_env.abertos[e.id];
+  return `<div style="border-top:1px solid var(--border);padding:10px 0">
+    ${linhaEnvioResumo(e)}
+    <div style="margin-top:6px"><span class="badge ${ENV_COR[e.status_atual]||''}">${escV(ENV_ST[e.status_atual]||e.status_atual)}</span>${e.atrasado&&!e.finalizado?' <span class="badge red">atrasado</span>':''}
+      ${av.length?`<span class="text-xs" style="color:var(--green);margin-left:6px">avisado: ${av.map(t=>escV((_env.modelos.find(m=>m.tipo_aviso===t)||{}).titulo||t)).join(', ')}</span>`:''}</div>
+    <div class="flex" style="gap:4px;flex-wrap:wrap;margin-top:6px">
+      <button class="btn xs" onclick="verEnvio(${e.id})">${aberto?'Fechar':'Histórico'}</button>
+      <button class="btn xs" onclick="vincularVendaEnvio(${e.id})">${e.venda_id?'Trocar venda':'Vincular venda'}</button>
+      ${foneDoEnvio(e)?'':`<button class="btn xs" style="color:var(--red)" onclick="telefoneEnvio(${e.id})">+ telefone</button>`}
+      ${e.plataforma==='manual'?`<button class="btn xs" onclick="statusManualEnvio(${e.id})">Mudar status</button>`:''}
+    </div>
+    ${aberto?`<div style="margin-top:8px;padding:8px;background:var(--bg2);border-radius:8px">${timelineEnvio(e)}</div>`:''}
+  </div>`;
+}
+function tabelaEnvios(itens){
+  if(window.innerWidth<700) return itens.slice(0,300).map(cartaoEnvio).join('')+(itens.length>300?'<div class="text-xs text-dim">Mostrando os 300 mais recentes.</div>':'');
+  return `<div class="table-wrap"><table>
+      <thead><tr><th>Cliente / produto</th><th>Envio</th><th>Status</th><th>Datas</th><th></th></tr></thead>
+      <tbody>${itens.slice(0,300).map(linhaTabEnvio).join('')}</tbody></table></div>
+    ${itens.length>300?'<div class="text-xs text-dim" style="margin-top:6px">Mostrando os 300 mais recentes. Use os filtros para achar os demais.</div>':''}`;
+}
+function desenharListaEnvios(){
+  const el=document.getElementById('env-aba'), f=_env.f;
+  if(!f.grupo) f.grupo='andamento';
+  const transps=[...new Set(_env.lista.map(e=>(e.transportadora||'').toLowerCase()).filter(Boolean))].sort();
+  const base=filtrarListaEnvios(true), cont={};
+  base.forEach(e=>{ const g=grupoEnvio(e); cont[g]=(cont[g]||0)+1; });
+  const nAnd=ENV_ANDAMENTO.reduce((s,g)=>s+(cont[g]||0),0);
+  const lista=filtrarListaEnvios();
+  const opt=(v,l,s)=>`<option value="${v}" ${s===v?'selected':''}>${l}</option>`;
+  const cor={blue:'var(--blue)',amber:'var(--amber)',red:'var(--red)',green:'var(--green)','':'var(--text2)'};
+  const quadro=(id,tit,n,c)=>`<button onclick="_env.f.grupo='${id}';_env.abertos={};desenharListaEnvios()" style="text-align:left;cursor:pointer;background:var(--bg2);border:1px solid ${f.grupo===id?cor[c]:'var(--border)'};${f.grupo===id?'box-shadow:0 0 0 1px '+cor[c]+';':''}border-radius:12px;padding:10px 12px;color:var(--text)">
+      <div style="font-size:${window.innerWidth<700?'18px':'22px'};font-weight:800;color:${cor[c]}">${n}</div><div style="font-size:${window.innerWidth<700?'11px':'12px'};color:var(--text2);line-height:1.2">${tit}</div></button>`;
+  // em andamento / todos: uma seção por grupo; grupo escolhido: só ele
+  const gruposMostrar=f.grupo==='andamento'?ENV_ANDAMENTO:f.grupo==='todos'?ENV_GRUPOS_ST.map(g=>g.id):[f.grupo];
+  const secoes=gruposMostrar.map(gid=>{
+    const g=ENV_GRUPOS_ST.find(x=>x.id===gid), itens=lista.filter(e=>grupoEnvio(e)===gid);
+    if(!itens.length) return '';
+    return `<div style="margin-top:14px"><div class="flex" style="align-items:center;gap:8px;margin-bottom:6px">
+        <span style="width:10px;height:10px;border-radius:50%;background:${cor[g.cor]}"></span>
+        <strong>${escV(g.tit)}</strong><span class="badge ${g.cor}">${itens.length}</span>
+        ${g.dica?`<span class="text-xs text-dim">${escV(g.dica)}</span>`:''}</div>${tabelaEnvios(itens)}</div>`;
+  }).join('');
+  el.innerHTML=`<div class="card">
+    <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(${window.innerWidth<700?'105px':'130px'},1fr));gap:${window.innerWidth<700?'6px':'8px'};margin-bottom:12px">
+      ${quadro('andamento','Em andamento (todos)',nAnd,'')}
+      ${ENV_GRUPOS_ST.map(g=>quadro(g.id,g.tit,cont[g.id]||0,g.cor)).join('')}
+    </div>
+    <details ${f.plat||f.transp||f.ini||f.fim||f.busca?'open':''} style="margin-bottom:4px"><summary class="text-xs" style="cursor:pointer;color:var(--text2)">${icon('search')} Buscar e filtrar (plataforma, transportadora, período)</summary>
+    <div class="form-row" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr));margin:8px 0">
+      <div class="form-group" style="margin:0"><label class="form-label">Buscar</label><input class="form-control" id="env-busca" placeholder="nome, código, venda..." value="${escV(f.busca)}" oninput="_env.f.busca=this.value;clearTimeout(_env._tb);_env._tb=setTimeout(()=>{desenharListaEnvios();const i=document.getElementById('env-busca');if(i){i.focus();i.setSelectionRange(i.value.length,i.value.length);}},350)"></div>
+      <div class="form-group" style="margin:0"><label class="form-label">Plataforma</label><select class="form-control" onchange="_env.f.plat=this.value;desenharListaEnvios()">
+        ${opt('','Todas',f.plat)}${Object.entries(ENV_PLAT).map(([k,v])=>opt(k,v,f.plat)).join('')}</select></div>
+      <div class="form-group" style="margin:0"><label class="form-label">Transportadora</label><select class="form-control" onchange="_env.f.transp=this.value;desenharListaEnvios()">
+        ${opt('','Todas',f.transp)}${transps.map(t=>opt(escV(t),escV(t),f.transp)).join('')}</select></div>
+      <div class="form-group" style="margin:0"><label class="form-label">Criado de</label><input type="date" class="form-control" value="${f.ini}" onchange="_env.f.ini=this.value;desenharListaEnvios()"></div>
+      <div class="form-group" style="margin:0"><label class="form-label">até</label><input type="date" class="form-control" value="${f.fim}" onchange="_env.f.fim=this.value;desenharListaEnvios()"></div>
+    </div>
+    <label class="text-xs" style="display:flex;gap:6px;align-items:center;margin-bottom:4px"><input type="checkbox" ${f.semCodigo?'checked':''} onchange="_env.f.semCodigo=this.checked;desenharListaEnvios()"> Mostrar etiquetas sem código (pendentes ou canceladas antes de postar)</label>
+    </details>
+    ${secoes||'<div style="text-align:center;color:var(--text3);padding:16px">Nenhum envio aqui.</div>'}
   </div>`;
 }
 function timelineEnvio(e){
@@ -5471,7 +5536,7 @@ function timelineEnvio(e){
   </div>`;
 }
 async function verEnvio(id){
-  if(_env.aba!=='todos'){ _env.aba='todos'; const e=_env.lista.find(x=>x.id===id); if(e){ _env.f.busca=e.codigo_rastreio||e.nome||''; _env.f.status=''; _env.f.semCodigo=true; } _env.abertos={}; }
+  if(_env.aba!=='todos'){ _env.aba='todos'; const e=_env.lista.find(x=>x.id===id); if(e){ _env.f.busca=e.codigo_rastreio||e.nome||''; _env.f.grupo='todos'; _env.f.semCodigo=true; } _env.abertos={}; }
   else if(_env.abertos[id]){ delete _env.abertos[id]; desenharListaEnvios(); return; }
   _env.abertos[id]=1; desenharEnvios();
   if(!_env.eventos[id]){
