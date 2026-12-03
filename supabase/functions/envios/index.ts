@@ -196,7 +196,8 @@ async function melhorEnvio() {
 }
 
 // ---------------- SuperFrete ----------------
-async function superFrete(jaConhecidos: Map<string, string | null>, semFone: Set<string>) {
+type ConhecidoSF = { upd: string | null; st: string; fin: boolean };
+async function superFrete(jaConhecidos: Map<string, ConhecidoSF>, semFone: Set<string>) {
   const tk = Deno.env.get("SUPERFRETE_TOKEN"); if (!tk) return { erro: "sem SUPERFRETE_TOKEN" };
   const H = { Authorization: `Bearer ${tk}` };
   const B = "https://api.superfrete.com/api/v0";
@@ -214,15 +215,25 @@ async function superFrete(jaConhecidos: Map<string, string | null>, semFone: Set
     const id = String(x?.order_id ?? x?.id ?? "");
     const criado = dt(x?.created_at);
     if (!id || (criado && new Date(criado) < desde())) continue;
-    const st = mapa[String(x?.status)] ?? "em_transito";
+    // ATENÇÃO: o status da LISTA da SuperFrete não é confiável (já marcou "delivered" um pacote
+    // que tinha acabado de ser postado). O status que vale é o do DETALHE do pedido.
+    const stLista = mapa[String(x?.status)] ?? "em_transito";
+    const k = jaConhecidos.get(id);
     let info: any = null;
-    // a data de postagem só vem no detalhe: busca quando a etiqueta mudou
-    if (st !== "etiqueta_gerada" && st !== "cancelado" && (jaConhecidos.get(id) !== String(x?.updated_at ?? "") || (semFone.has(id) && !x?.to?.phone))) {
+    // busca o detalhe de todo envio ainda não finalizado (é assim que se descobre a entrega de verdade),
+    // dos que mudaram e dos que estão sem telefone
+    if (stLista !== "etiqueta_gerada" && stLista !== "cancelado" &&
+        (!k || !k.fin || k.upd !== String(x?.updated_at ?? "") || (semFone.has(id) && !x?.to?.phone))) {
       info = await get(`${B}/order/info/${id}`, H);
     }
+    let st: Status;
+    if (stLista === "etiqueta_gerada" || stLista === "cancelado") st = stLista;
+    else if (info?.status) st = mapa[String(info.status)] ?? "em_transito";
+    else if (k) st = k.st as Status;
+    else st = stLista === "entregue" ? "em_transito" : stLista; // sem o detalhe, nunca confia no "entregue" da lista
     const postado = dt(info?.posted_at);
     const prazo = Number(x?.delivery?.max ?? info?.delivery_max) || null;
-    const entregueEm = st === "entregue" ? (dt(x?.updated_at) ?? null) : null;
+    const entregueEm = st === "entregue" && info ? (dt(info?.updated_at) ?? dt(x?.updated_at)) : null;
     const eventos: Evento[] | null = info || entregueEm ? [] : null;
     if (eventos) {
       if (postado) eventos.push({ status_normalizado: "postado", descricao: "Postado", local: null, data_evento: postado });
@@ -233,7 +244,7 @@ async function superFrete(jaConhecidos: Map<string, string | null>, semFone: Set
     const envio: Envio = {
       plataforma: "superfrete", id_externo: id, codigo_rastreio: x?.tracking ?? null,
       transportadora: transp, servico: transp,
-      status_atual: st, status_plataforma: x?.status ?? null,
+      status_atual: st, status_plataforma: info?.status ?? x?.status ?? null,
       nome: x?.to?.name ?? info?.to?.name ?? null, telefone: x?.to?.phone ?? info?.to?.phone ?? undefined,
       cidade: x?.to?.city ?? info?.to?.city ?? null, uf: x?.to?.state ?? info?.to?.state_abbr ?? null,
       valor_frete: x?.price?.total != null ? Number(x.price.total) : null,
@@ -244,7 +255,9 @@ async function superFrete(jaConhecidos: Map<string, string | null>, semFone: Set
     if (info && postado) { envio.data_postagem = postado; envio.prazo_prometido = prometido;
       envio.atrasado = !FINAIS.includes(st) && !!prometido && hojeBR() > prometido; }
     if (entregueEm) envio.data_entrega = entregueEm;
+    else if (info && st !== "entregue") envio.data_entrega = null; // desfaz entrega marcada errado
     if (eventos?.length) { const u = eventos.at(-1)!; envio.ultimo_evento = u.descricao; envio.ultimo_evento_em = u.data_evento; }
+    else if (info && st !== "entregue" && postado) { envio.ultimo_evento = "Postado"; envio.ultimo_evento_em = postado; }
     saida.push({ envio, eventos });
   }
   return saida;
@@ -277,6 +290,11 @@ async function conhecidos(plataforma: string) {
   return new Map((data ?? []).map((x) => [x.id_externo as string, x.atualizado_plataforma as string | null]));
 }
 
+async function conhecidosSF() {
+  const { data } = await admin.from("envios").select("id_externo,atualizado_plataforma,status_atual,finalizado").eq("plataforma", "superfrete");
+  return new Map((data ?? []).map((x) => [x.id_externo as string, { upd: x.atualizado_plataforma as string | null, st: x.status_atual as string, fin: !!x.finalizado }]));
+}
+
 async function semTelefone(plataforma: string) {
   // só os recentes (até 45 dias) e sem telefone digitado no PDV: não fica buscando para sempre
   const { data } = await admin.from("envios").select("id_externo").eq("plataforma", plataforma).is("telefone", null).is("telefone_manual", null)
@@ -291,7 +309,7 @@ async function sincronizar() {
   for (const [nome, fn] of [
     ["envioecom", async () => envioecom(await conhecidos("envioecom"))],
     ["melhor_envio", async () => melhorEnvio()],
-    ["superfrete", async () => superFrete(await conhecidos("superfrete"), await semTelefone("superfrete"))],
+    ["superfrete", async () => superFrete(await conhecidosSF(), await semTelefone("superfrete"))],
   ] as const) {
     try {
       const itens = await fn();
@@ -304,6 +322,28 @@ async function sincronizar() {
   // registro da última leitura (o PDV mostra um aviso se alguma plataforma falhar ou se a leitura parar)
   await admin.from("envio_config").upsert({ chave: "ultima_leitura", valor: JSON.stringify({ em: new Date().toISOString(), erros }), atualizado_em: new Date().toISOString() }, { onConflict: "chave" });
   return { ok: true, ms: Date.now() - t0, vinculados: vinc ?? 0, ...res };
+}
+
+// diagnóstico: o que a SuperFrete responde para um pedido (só status e datas, sem dados do cliente)
+async function conferirSF(id: string) {
+  const tk = Deno.env.get("SUPERFRETE_TOKEN"); if (!tk) return { erro: "sem SUPERFRETE_TOKEN" };
+  const H = { Authorization: `Bearer ${tk}` };
+  const B = "https://api.superfrete.com/api/v0";
+  const PII = /name|nome|phone|fone|document|cpf|cnpj|email|address|endereco|street|logradouro|complement|district|bairro|postal|cep|number|from|to$|^to|recipient|sender|destinat|remet|city|state/i;
+  const limpar = (o: any, n = 0): any => {
+    if (n > 4 || o == null || typeof o !== "object") return o;
+    if (Array.isArray(o)) return o.slice(0, 30).map((x) => limpar(x, n + 1));
+    return Object.fromEntries(Object.entries(o).filter(([k]) => !PII.test(k)).map(([k, v]) => [k, limpar(v, n + 1)]));
+  };
+  const out: Record<string, unknown> = {};
+  for (const [nome, url, metodo, corpo] of [
+    ["info", `${B}/order/info/${id}`, "GET", undefined],
+    ["tracking", `${B}/tracking`, "POST", { orders: [id] }],
+    ["tag_tracking", `${B}/tag/tracking/${id}`, "GET", undefined],
+  ] as const) {
+    try { out[nome] = limpar(await get(url, H, metodo, corpo)); } catch (e) { out[nome] = { erro: (e as Error).message.slice(0, 200) }; }
+  }
+  return out;
 }
 
 async function adminDoPdv(req: Request): Promise<string | null> {
@@ -332,6 +372,7 @@ Deno.serve(async (req) => {
   const body = await req.json().catch(() => ({}));
   try {
     if (body?.acao === "sincronizar") return json(await sincronizar());
+    if (body?.acao === "conferir_sf" && body?.id) return json(await conferirSF(String(body.id)));
     return json({ erro: "ação inválida" }, 400);
   } catch (e) {
     console.error(body?.acao, (e as Error).message);
