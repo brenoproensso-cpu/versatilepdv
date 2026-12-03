@@ -5797,7 +5797,7 @@ async function carregarIntegracaoSite(){
   try{
     const [st,peds,carr]=await Promise.all([
       sbRpc('nuvem_status',{}),
-      sbGet('nuvem_pedidos','limit=150','atualizado_em.desc','nuvem_order_id,numero,status,motivo,venda_id,cliente_nome,uf,pgto,parcelas,total,frete,taxa,pago_em,origem,tentativas,cancelado_no_site,cancelado_em,cancelamento_visto,resolvido_por,atualizado_em,pedido->products'),
+      sbGet('nuvem_pedidos','limit=150','atualizado_em.desc','nuvem_order_id,numero,status,motivo,venda_id,cliente_nome,uf,pgto,parcelas,total,frete,taxa,pago_em,origem,tentativas,cancelado_no_site,cancelado_em,cancelamento_visto,resolvido_por,obs_pagamento,atualizado_em,pedido->products'),
       sbGet('nuvem_carrinhos','limit=150','atualizado_site.desc','*').catch(()=>[])
     ]);
     _ns.status=st; _ns.pedidos=peds||[]; _ns.carrinhos=carr||[];
@@ -5962,7 +5962,8 @@ function desenharIntegracaoSite(){
           <td style="font-size:12px">${fmtR(p.total)}<div style="color:var(--text3)">${escV(p.pgto||'')}${p.pgto==='Nuvem Pago'&&p.parcelas?' '+p.parcelas+'x':''}</div></td>
           <td style="font-size:12px"><strong>${rotulo[p.status]||escV(p.status)}</strong>${p.venda_id?' · venda '+escV(p.venda_id):''}
             ${p.motivo?`<div style="color:${p.status==='pendente'?'var(--amber,#b7791f)':'var(--text3)'};margin-top:2px">${escV(p.motivo)}</div>`:''}
-            ${p.resolvido_por?`<div style="color:var(--text3)">por ${escV(p.resolvido_por)}</div>`:''}${aviso}</td>
+            ${p.resolvido_por?`<div style="color:var(--text3)">por ${escV(p.resolvido_por)}</div>`:''}${aviso}
+            ${p.obs_pagamento?`<div style="margin-top:4px;padding:6px 8px;border-left:3px solid var(--amber);background:var(--bg2);color:var(--text2);font-size:11px">${icon('document')} ${escV(p.obs_pagamento)}</div>`:''}</td>
           <td>${acoes}</td></tr>`;
       }).join('')||'<tr><td colspan="5" style="text-align:center;color:var(--text3)">Nenhum pedido aqui</td></tr>'}</tbody>
     </table></div>
@@ -6050,7 +6051,9 @@ function abrirEscolhaPedidoSite(id){
           <option value="">— escolha —</option><option>PIX</option><option>Link de Pagamento</option><option>Crédito</option><option>Débito</option><option>Dinheiro</option></select></div>
         <div class="form-group" id="esc-parc-box" style="display:none"><label class="form-label">Parcelas</label><input class="form-control" type="number" id="esc-parc" min="1" max="24" value="1"></div>
         <div class="form-group"><label class="form-label">Taxa paga (R$)</label><input class="form-control" type="number" id="esc-taxa" min="0" step="0.01" value="0" placeholder="0,00"></div>
-      </div></div>`:''}
+      </div>
+      <div class="form-group" style="margin:0"><label class="form-label">Observação (fica anotada no pedido)</label>
+        <input class="form-control" id="esc-obs" maxlength="300" placeholder="Ex.: Pix manual fora do QR Code do Nuvem Pago, mesmo valor do pedido"></div></div>`:''}
     <button class="btn primary w-full" onclick="confirmarEscolhaPedidoSite('${id}')">${icon('check')} Registrar venda</button>
   </div>`;
   document.body.appendChild(bd);
@@ -6079,7 +6082,7 @@ async function confirmarEscolhaPedidoSite(id){
     if(!forma) return notify('Escolha a forma de pagamento.','warn');
     const taxa=Number(String(document.getElementById('esc-taxa')?.value||'0').replace(',','.'))||0;
     if(taxa<0||taxa>=Number(p.total||0)) return notify('Taxa inválida.','warn');
-    args.p_pgto={forma,parcelas:['Crédito','Link de Pagamento'].includes(forma)?String(Math.max(1,parseInt(document.getElementById('esc-parc')?.value||'1',10)||1)):'1',taxa:String(taxa)};
+    args.p_pgto={forma,parcelas:['Crédito','Link de Pagamento'].includes(forma)?String(Math.max(1,parseInt(document.getElementById('esc-parc')?.value||'1',10)||1)):'1',taxa:String(taxa),obs:(document.getElementById('esc-obs')?.value||'').trim()};
   }
   const r=await acaoSite('Registrando venda...',()=>sbRpc('nuvem_registrar_manual',args));
   if(r){
