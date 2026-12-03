@@ -1139,7 +1139,8 @@ async function garantirToken(forcar){
       const r=await _authClient.auth.refreshSession();
       if(r&&r.data&&r.data.session) s=r.data.session;
     }
-    _authToken=s?s.access_token:null;
+    // sem sessão nova, mantém o acesso anterior (o banco recusa se estiver vencido e o PDV avisa)
+    if(s) _authToken=s.access_token;
     return !!s;
   }catch(e){ return !!_authToken; }
 }
@@ -5299,7 +5300,15 @@ function motivoAlerta(e){
 // ---------- desenho ----------
 function desenharEnvios(){
   const el=document.getElementById('env-root'); if(!el) return;
-  const ult=_env.lista.reduce((m,e)=>e.atualizado_em>m?e.atualizado_em:m,'');
+  let leit=null; try{ leit=_env.cfg.ultima_leitura?JSON.parse(_env.cfg.ultima_leitura):null; }catch(e){}
+  const ult=leit?.em||_env.lista.reduce((m,e)=>e.atualizado_em>m?e.atualizado_em:m,'');
+  const horasSem=ult?(Date.now()-new Date(ult).getTime())/3600000:999;
+  const nomesPlat={envioecom:'Envioecom',melhor_envio:'Melhor Envio',superfrete:'SuperFrete'};
+  const errosLeit=(leit?.erros||[]).map(x=>{const [k,...r]=String(x).split(': ');return (nomesPlat[k]||k)+': '+r.join(': ');});
+  const avisoLeit=errosLeit.length?`<div class="card" style="margin-bottom:10px;border-color:var(--red)"><strong style="color:var(--red)">${icon('alert')} A última leitura falhou em: ${escV(errosLeit.map(x=>x.split(':')[0]).join(', '))}</strong>
+      <div class="text-xs text-dim" style="margin-top:4px">Os envios dessa plataforma podem estar desatualizados. Se o erro for 401/403, o token de acesso venceu: gere um novo na plataforma e me avise para trocar. Detalhe: ${escV(errosLeit.join(' | ').slice(0,300))}</div></div>`
+    :horasSem>9?`<div class="card" style="margin-bottom:10px;border-color:var(--amber)"><strong style="color:var(--amber)">${icon('clock')} A leitura automática não roda desde ${ult?fmtDiaHora(ult):'—'}</strong>
+      <div class="text-xs text-dim" style="margin-top:4px">Os status podem estar atrasados. Toque em "Atualizar agora"; se continuar, me avise.</div></div>`:'';
   const nFila=_env.lista.filter(e=>avisoPendente(e)).length, nAl=_env.lista.filter(e=>motivoAlerta(e)).length;
   const abas=[['fila',`Fila de hoje (${nFila})`],['alertas',`Alertas (${nAl})`],['todos','Todos os envios'],['indicadores','Indicadores'],['mensagens','Mensagens']];
   el.innerHTML=`
@@ -5309,6 +5318,7 @@ function desenharEnvios(){
     <span class="text-xs text-dim">Última leitura: ${ult?fmtDiaHora(ult):'—'} · automática às 8h, 12h, 16h e 20h</span>
     <button class="btn" onclick="atualizarEnviosAgora()">${icon('refresh')} Atualizar agora</button>
   </div>
+  ${avisoLeit}
   <div id="env-aba"></div>`;
   ({fila:desenharFilaEnvios,alertas:desenharAlertasEnvios,todos:desenharListaEnvios,indicadores:desenharIndicadoresEnvios,mensagens:desenharMensagensEnvios})[_env.aba]();
 }
@@ -5548,7 +5558,7 @@ async function acaoEnvio(msg,fn){
 }
 async function salvarCfgEnvio(k){
   const v=document.getElementById('env-cfg-'+k)?.value||'';
-  if(k!=='cupom'&&v&&!v.includes('{codigo}')){ notify('O link precisa ter {codigo}.','err'); return; }
+  if(k!=='cupom'&&v&&(!v.includes('{codigo}')||!/^https:\/\//.test(v.trim()))){ notify('O link precisa começar com https:// e ter {codigo}.','err'); return; }
   const r=await acaoEnvio('Salvando...',()=>sbRpc('envio_salvar_config',{p_chave:k,p_valor:v}));
   if(r){ _env.cfg[k]=v.trim(); notify('Salvo.'); }
 }

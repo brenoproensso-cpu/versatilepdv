@@ -278,7 +278,9 @@ async function conhecidos(plataforma: string) {
 }
 
 async function semTelefone(plataforma: string) {
-  const { data } = await admin.from("envios").select("id_externo").eq("plataforma", plataforma).is("telefone", null)
+  // só os recentes (até 45 dias) e sem telefone digitado no PDV: não fica buscando para sempre
+  const { data } = await admin.from("envios").select("id_externo").eq("plataforma", plataforma).is("telefone", null).is("telefone_manual", null)
+    .gte("data_criacao", new Date(Date.now() - 45 * 86400e3).toISOString())
     .in("status_atual", ["em_transito", "postado", "saiu_para_entrega", "entregue", "tentativa_falha", "aguardando_retirada"]);
   return new Set((data ?? []).map((x) => x.id_externo as string));
 }
@@ -296,7 +298,11 @@ async function sincronizar() {
       res[nome] = Array.isArray(itens) ? { lidos: itens.length, ...(await gravar(itens)) } : itens;
     } catch (e) { res[nome] = { erro: (e as Error).message.slice(0, 200) }; console.error(nome, (e as Error).message); }
   }
-  const { data: vinc } = await admin.rpc("envio_vincular_auto");
+  const { data: vinc, error: eVinc } = await admin.rpc("envio_vincular_auto");
+  if (eVinc) console.error("vincular", eVinc.message);
+  const erros = Object.entries(res).filter(([, v]) => (v as any)?.erro).map(([k, v]) => `${k}: ${(v as any).erro}`);
+  // registro da última leitura (o PDV mostra um aviso se alguma plataforma falhar ou se a leitura parar)
+  await admin.from("envio_config").upsert({ chave: "ultima_leitura", valor: JSON.stringify({ em: new Date().toISOString(), erros }), atualizado_em: new Date().toISOString() }, { onConflict: "chave" });
   return { ok: true, ms: Date.now() - t0, vinculados: vinc ?? 0, ...res };
 }
 
