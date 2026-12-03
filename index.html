@@ -5895,6 +5895,8 @@ async function copiarLinkCarrinho(id){
   try{ await navigator.clipboard.writeText(c.url); notify('Link do carrinho copiado.'); }
   catch(e){ prompt('Copie o link:',c.url); }
 }
+// pedido pago fora do Nuvem Pago (ex.: pagamento manual na Nuvemshop): o administrador informa a forma no PDV
+function pgtoForaNuvem(p){ return p&&p.status==='pendente'&&/Pagamento fora do Nuvem Pago|Forma de pagamento não reconhecida/.test(p.motivo||''); }
 function itensPedidoTxt(p){
   return (p.products||[]).map(i=>`${i.quantity>1?i.quantity+'× ':''}${i.name}${(i.variant_values&&i.variant_values[0])?' nº'+i.variant_values[0]:''}`).join(' + ');
 }
@@ -5948,8 +5950,8 @@ function desenharIntegracaoSite(){
         const quando=p.pago_em?new Date(p.pago_em).toLocaleString('pt-BR'):'';
         let acoes='';
         if(p.status==='pendente') acoes=`<div class="flex" style="gap:4px;flex-wrap:wrap">
-          <button class="btn primary" onclick="reprocessarPedidoSite('${p.nuvem_order_id}')">${icon('refresh')} Tentar de novo</button>
-          <button class="btn" onclick="abrirEscolhaPedidoSite('${p.nuvem_order_id}')">${icon('edit')} Escolher produto e nº</button>
+          ${pgtoForaNuvem(p)?'':`<button class="btn primary" onclick="reprocessarPedidoSite('${p.nuvem_order_id}')">${icon('refresh')} Tentar de novo</button>`}
+          <button class="btn ${pgtoForaNuvem(p)?'primary':''}" onclick="abrirEscolhaPedidoSite('${p.nuvem_order_id}')">${icon('edit')} ${pgtoForaNuvem(p)?'Informar pagamento e registrar':'Escolher produto e nº'}</button>
           <button class="btn" onclick="resolverPedidoSite('${p.nuvem_order_id}','manual')">Já lancei à mão</button>
           <button class="btn" onclick="resolverPedidoSite('${p.nuvem_order_id}','ignorar')">Ignorar</button></div>`;
         else if(p.cancelado_no_site&&!p.cancelamento_visto) acoes=`<button class="btn" onclick="resolverPedidoSite('${p.nuvem_order_id}','ciente_cancelamento')">${icon('check')} Ciente</button>`;
@@ -6040,6 +6042,15 @@ function abrirEscolhaPedidoSite(id){
           <div class="form-group"><label class="form-label">Numeração</label>
             <select class="form-control" id="esc-tam-${i}"></select></div>
         </div></div>`;}).join('')}
+    ${pgtoForaNuvem(p)?`<div class="card" style="margin-bottom:10px;padding:12px;border-color:var(--amber)">
+      <div style="font-weight:600;margin-bottom:4px">Forma de pagamento</div>
+      <div class="text-xs text-dim" style="margin-bottom:8px">Esse pedido foi pago fora do Nuvem Pago (pagamento manual na Nuvemshop). Informe como o cliente pagou. Total pago no site: <strong>${fmtR(p.total)}</strong>.</div>
+      <div class="form-row col3">
+        <div class="form-group"><label class="form-label">Forma</label><select class="form-control" id="esc-pgto" onchange="document.getElementById('esc-parc-box').style.display=['Crédito','Link de Pagamento'].includes(this.value)?'':'none'">
+          <option value="">— escolha —</option><option>PIX</option><option>Link de Pagamento</option><option>Crédito</option><option>Débito</option><option>Dinheiro</option></select></div>
+        <div class="form-group" id="esc-parc-box" style="display:none"><label class="form-label">Parcelas</label><input class="form-control" type="number" id="esc-parc" min="1" max="24" value="1"></div>
+        <div class="form-group"><label class="form-label">Taxa paga (R$)</label><input class="form-control" type="number" id="esc-taxa" min="0" step="0.01" value="0" placeholder="0,00"></div>
+      </div></div>`:''}
     <button class="btn primary w-full" onclick="confirmarEscolhaPedidoSite('${id}')">${icon('check')} Registrar venda</button>
   </div>`;
   document.body.appendChild(bd);
@@ -6062,12 +6073,20 @@ async function confirmarEscolhaPedidoSite(id){
     if(!pid) return notify('Escolha o produto do PDV para todos os itens.','warn');
     itens.push({idx:i,produto_id:pid,tam:document.getElementById('esc-tam-'+i)?.value||null});
   }
-  const r=await acaoSite('Registrando venda...',()=>sbRpc('nuvem_registrar_manual',{p_order_id:id,p_itens:itens}));
+  const args={p_order_id:id,p_itens:itens};
+  if(pgtoForaNuvem(p)){
+    const forma=document.getElementById('esc-pgto')?.value||'';
+    if(!forma) return notify('Escolha a forma de pagamento.','warn');
+    const taxa=Number(String(document.getElementById('esc-taxa')?.value||'0').replace(',','.'))||0;
+    if(taxa<0||taxa>=Number(p.total||0)) return notify('Taxa inválida.','warn');
+    args.p_pgto={forma,parcelas:['Crédito','Link de Pagamento'].includes(forma)?String(Math.max(1,parseInt(document.getElementById('esc-parc')?.value||'1',10)||1)):'1',taxa:String(taxa)};
+  }
+  const r=await acaoSite('Registrando venda...',()=>sbRpc('nuvem_registrar_manual',args));
   if(r){
     if(r.status==='registrado'){
       document.getElementById('mescsite')?.remove();
       notify(`Pedido #${r.numero} registrado como venda ${r.venda_id}.`);
-      registrarAudit('PEDIDO_SITE_MANUAL',`Pedido #${r.numero} registrado escolhendo produto/numeração → ${r.venda_id}`,{itens});
+      registrarAudit('PEDIDO_SITE_MANUAL',`Pedido #${r.numero} registrado escolhendo produto/numeração${args.p_pgto?' e pagamento '+args.p_pgto.forma:''} → ${r.venda_id}`,{itens,pgto:args.p_pgto||null});
       await recarregarAposPedidoSite();
     } else notify('Não registrou: '+(r.motivo||r.status),'warn',8000);
   }
