@@ -207,6 +207,30 @@ async function ligar(nomeAdmin: string) {
   return { ok: true, ativado_em: agora, webhooks_criados: criados };
 }
 
+// diagnóstico só de leitura (sem dados pessoais): formato do frete do pedido e do estoque por numeração
+async function sondar(orderId: string, productId: string) {
+  const PII = /name|phone|email|address|street|number|floor|locality|zipcode|document|identification|contact|customer|billing|recipient|first|last/i;
+  const limpar = (o: any, n = 0): any => {
+    if (n > 6 || o == null || typeof o !== "object") return o;
+    if (Array.isArray(o)) return o.slice(0, 10).map((x) => limpar(x, n + 1));
+    return Object.fromEntries(Object.entries(o).filter(([k]) => !PII.test(k) || /^(option|carrier|shipping|method)/i.test(k)).map(([k, v]) => [k, limpar(v, n + 1)]));
+  };
+  const out: Record<string, unknown> = {};
+  const ler = async (nome: string, path: string, init?: RequestInit) => {
+    const r = await ns(path, init); const t = await r.text();
+    let j: any = t; try { j = JSON.parse(t); } catch { /* texto */ }
+    out[nome] = { status: r.status, corpo: limpar(j) };
+  };
+  if (orderId) {
+    await ler("fulfillment_orders", `/orders/${encodeURIComponent(orderId)}/fulfillment-orders`);
+    const r = await ns(`/orders/${encodeURIComponent(orderId)}`); const o = await r.json();
+    out.pedido_frete = Object.fromEntries(Object.entries(o).filter(([k]) => /ship|pickup|tracking|fulfill/i.test(k) && !/address/i.test(k)));
+  }
+  if (productId) await ler("variantes", `/products/${encodeURIComponent(productId)}/variants`);
+  await ler("estoque_lote_vazio", `/products/stock-price`, { method: "PATCH", body: "[]" });
+  return out;
+}
+
 async function adminDoPdv(req: Request): Promise<string | null> {
   const auth = req.headers.get("Authorization") ?? "";
   if (!auth.startsWith("Bearer ")) return null;
@@ -251,6 +275,7 @@ Deno.serve(async (req) => {
         return json(await ligar(nomeAdmin));
       case "carrinhos_ler": return json(await lerCarrinhos());
       case "carrinhos_sincronizar": return json(await sincronizarCarrinhos(true));
+      case "sondar": return json(await sondar(String(body.order_id ?? ""), String(body.product_id ?? "")));
       case "testar": {
         const r = await ns(`/store`);
         return json({ ok: r.ok, status: r.status });
