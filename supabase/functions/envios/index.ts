@@ -264,14 +264,26 @@ async function superFrete(jaConhecidos: Map<string, ConhecidoSF>, semFone: Set<s
 }
 
 // ---------------- gravação ----------------
+// Só grava o que mudou: compara um resumo (hash) do que veio da plataforma com o da última leitura.
+// Isso poupa o disco do Supabase (plano grátis tem limite de leitura/escrita).
+async function resumo(o: unknown): Promise<string> {
+  const buf = await crypto.subtle.digest("SHA-1", new TextEncoder().encode(JSON.stringify(o)));
+  return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
 async function gravar(itens: { envio: Envio; eventos: Evento[] | null }[]) {
-  let novos = 0, atualizados = 0, eventosNovos = 0;
+  let novos = 0, atualizados = 0, iguais = 0, eventosNovos = 0;
+  if (!itens.length) return { novos, atualizados, iguais, eventosNovos };
+  const plat = itens[0].envio.plataforma;
+  const { data: exist } = await admin.from("envios").select("id,id_externo,hash_leitura").eq("plataforma", plat);
+  const mapa = new Map((exist ?? []).map((x) => [x.id_externo as string, x]));
   for (const { envio, eventos } of itens) {
     // não apaga dados que já existem quando a leitura desta vez veio sem eles
     const limpo = Object.fromEntries(Object.entries(envio).filter(([, v]) => v !== undefined));
-    const { data: antes } = await admin.from("envios").select("id").eq("plataforma", envio.plataforma).eq("id_externo", envio.id_externo).maybeSingle();
+    const h = await resumo({ limpo, ev: eventos?.map((e) => [e.data_evento, e.descricao]) ?? null });
+    const antes = mapa.get(envio.id_externo);
+    if (antes && antes.hash_leitura === h) { iguais++; continue; }
     const { data: salvo, error } = await admin.from("envios")
-      .upsert({ ...limpo, atualizado_em: new Date().toISOString() }, { onConflict: "plataforma,id_externo" })
+      .upsert({ ...limpo, hash_leitura: h, atualizado_em: new Date().toISOString() }, { onConflict: "plataforma,id_externo" })
       .select("id").single();
     if (error) { console.error("envio", envio.plataforma, envio.id_externo, error.message); continue; }
     antes ? atualizados++ : novos++;
@@ -282,7 +294,7 @@ async function gravar(itens: { envio: Envio; eventos: Evento[] | null }[]) {
       if (e2) console.error("eventos", envio.id_externo, e2.message); else eventosNovos += ins?.length ?? 0;
     }
   }
-  return { novos, atualizados, eventosNovos };
+  return { novos, atualizados, iguais, eventosNovos };
 }
 
 async function conhecidos(plataforma: string) {
