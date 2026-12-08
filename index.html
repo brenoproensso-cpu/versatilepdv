@@ -5842,13 +5842,14 @@ function gradeTxt(p){
 async function renderVinculosSite(){
   const el=document.getElementById('cfg-subview');
   if(!isAdmin()){ el.innerHTML='<div class="card">Somente administradores.</div>'; return; }
-  el.innerHTML='<div id="ns-integ"></div><div id="ns-pedidos"></div><div id="ns-carr"></div><div id="ns-vinc"><div class="card">Carregando...</div></div>';
+  el.innerHTML='<div id="ns-integ"></div><div id="ns-pedidos"></div><div id="ns-carr"></div><div id="ns-estoque"></div><div id="ns-vinc"><div class="card">Carregando...</div></div>';
   carregarIntegracaoSite();
   if(!_vinc.carregado){
     try{ await carregarVinculosSite(); }
     catch(e){ const v=document.getElementById('ns-vinc'); if(v) v.innerHTML='<div class="card">Erro ao carregar vínculos: '+escV(e.message)+'</div>'; return; }
   }
   desenharVinculosSite();
+  carregarEstoqueSite();
 }
 
 // ------------------------------------------------------------
@@ -5876,6 +5877,7 @@ async function carregarIntegracaoSite(){
   }
   desenharIntegracaoSite();
   desenharCarrinhosSite();
+  if(document.getElementById('ns-estoque')) desenharEstoqueSite();
 }
 // ------------------------------------------------------------
 // CARRINHOS ABANDONADOS
@@ -6238,6 +6240,159 @@ function desenharVinculosSite(){
     </table></div>
   </div>`;
 }
+// ------------------------------------------------------------
+// ESTOQUE NO SITE: o PDV manda o estoque de cada numeração para a Nuvemshop
+// ------------------------------------------------------------
+let _est={fila:[],exc:[],ign:[],sim:null,simEm:null,ocupado:false,verIgn:false};
+async function carregarEstoqueSite(){
+  try{
+    const [fila,exc,ign]=await Promise.all([
+      sbGet('nuvem_estoque_fila','limit=60','pedido_em.desc','*'),
+      sbGet('nuvem_estoque_excecoes','','nome.asc','*'),
+      sbGet('nuvem_estoque_ignorados','','criado_em.desc','produto_id,criado_por,criado_em'),
+    ]);
+    _est.fila=fila||[]; _est.exc=exc||[]; _est.ign=ign||[];
+  }catch(e){ const el=document.getElementById('ns-estoque'); if(el) el.innerHTML='<div class="card">Erro ao carregar o estoque do site: '+escV(e.message)+'</div>'; return; }
+  desenharEstoqueSite();
+}
+function normNome(t){ return String(t||'').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^a-z0-9 ]/g,' ').split(/\s+/).filter(w=>w&&!['tenis','sandalia','de','do','da','e','com'].includes(w)); }
+function parecido(a,b){ const x=new Set(normNome(a)), y=normNome(b); if(!x.size||!y.length) return 0; const c=y.filter(w=>x.has(w)).length; return c/Math.max(x.size,y.length); }
+function sugestaoSite(prod){
+  const livres=(_vinc.lista||[]).filter(r=>!r.produto_id);
+  let melhor=null,nota=0;
+  livres.forEach(r=>{ const n=parecido(prod.nome,r.nome_nuvem); if(n>nota){nota=n;melhor=r;} });
+  return nota>=0.5?melhor:null;
+}
+function desenharEstoqueSite(){
+  const el=document.getElementById('ns-estoque'); if(!el) return;
+  const st=_ns.status||{}, lig=!!st.estoque_ativo;
+  const ligados=new Set((_vinc.lista||[]).filter(r=>r.produto_id).map(r=>r.produto_id));
+  const ignorados=new Set(_est.ign.map(x=>x.produto_id));
+  const semVinc=(db.produtos||[]).filter(p=>(Number(p.qtd)||0)>0&&!ligados.has(p.id)&&!ignorados.has(p.id)).sort((a,b)=>(a.nome||'').localeCompare(b.nome||'','pt-BR'));
+  const livres=(_vinc.lista||[]).filter(r=>!r.produto_id).sort((a,b)=>(a.nome_nuvem||'').localeCompare(b.nome_nuvem||'','pt-BR'));
+  const nomeProd=id=>(db.produtos||[]).find(p=>p.id===id)?.nome||'produto removido';
+  const rotSt={pendente:['Na fila','amber'],enviado:['Enviado','green'],igual:['Já estava igual','blue'],erro:['Erro','red'],sem_vinculo:['Sem vínculo','red'],ignorado:['Exceção','']};
+  const sim=_est.sim;
+  const dif=sim?sim.filter(r=>r.status==='mudaria'):[], err=sim?sim.filter(r=>r.status==='erro'):[];
+  const iguais=sim?sim.filter(r=>r.status==='igual').length:0;
+  el.innerHTML=`
+  <div class="card" style="margin-bottom:16px;border-color:${lig?'var(--green,#2e7d32)':'var(--border)'}">
+    <div class="sec-title">${icon('box')} Estoque no site</div>
+    <div style="font-size:15px;font-weight:700;margin-bottom:6px">${lig?'<span style="color:var(--green,#2e7d32)">● LIGADA</span>':'<span style="color:var(--text3)">● DESLIGADA</span>'}</div>
+    <p style="font-size:12px;color:var(--text2);line-height:1.5;margin-bottom:10px">Quando ligada, toda mudança de estoque no PDV (venda, cancelamento, entrada, ajuste) atualiza a <strong>mesma numeração</strong> no site em segundos. <strong>Quem manda é o PDV:</strong> mexa no estoque só pelo PDV. Só o estoque muda no site; preço, nome, fotos e descrição nunca são tocados. Numeração com pedido do site ainda <strong>não pago</strong> fica como está até o pagamento.</p>
+    <div class="flex" style="gap:8px;flex-wrap:wrap;margin-bottom:6px">
+      ${lig?`<button class="btn" onclick="cfgEstoqueSite(false)">${icon('x')} Desligar</button><button class="btn" onclick="estoqueSincronizarTudo()">${icon('refresh')} Sincronizar tudo agora</button>`
+           :`<button class="btn primary" onclick="cfgEstoqueSite(true)">${icon('check')} Ligar sincronização</button>`}
+      <button class="btn" onclick="simularEstoqueSite()">${icon('search')} Simular (comparar PDV × site)</button>
+      <button class="btn" onclick="atualizarCatalogoSite()">${icon('download')} Atualizar lista de produtos do site</button>
+    </div>
+    ${sim?`<div style="margin-top:12px">
+      <div style="font-weight:700;margin-bottom:4px">Comparação feita em ${escV(_est.simEm)} (nada foi alterado)</div>
+      <div style="font-size:12px;color:var(--text2);margin-bottom:8px">${iguais} produto(s) iguais · <strong>${dif.length} com diferença</strong> · ${err.length} com problema</div>
+      ${dif.length?`<div class="table-wrap"><table><thead><tr><th>Produto</th><th>O que mudaria no site</th></tr></thead><tbody>
+        ${dif.map(r=>`<tr><td><strong>${escV(r.nome)}</strong><div style="font-size:11px;color:var(--text3)">${escV(r.nome_site||'')}</div></td>
+          <td style="font-size:12px">${(r.mudar||[]).map(m=>`nº${escV(m.tam)}: site <strong>${m.de}</strong> → <strong>${m.para}</strong>`).join('<br>')}
+          ${(r.pulados||[]).length?`<div style="color:var(--text3)">mantidos: ${(r.pulados||[]).map(p=>'nº'+escV(p.tam)+' ('+escV(p.motivo)+')').join(', ')}</div>`:''}
+          ${(r.sem_variante||[]).length?`<div style="color:var(--amber,#b7791f)">no PDV mas sem numeração no site: ${escV(r.sem_variante.join(', '))}</div>`:''}</td></tr>`).join('')}
+      </tbody></table></div>`:''}
+      ${err.length?`<div style="margin-top:8px;font-size:12px">${err.map(r=>`<div style="color:var(--red,#c0392b)">${escV(r.nome)}: ${escV(/429/.test(r.erro||'')?'site pediu para esperar; simule de novo':r.erro)}</div>`).join('')}</div>`:''}
+    </div>`:''}
+  </div>
+
+  <div class="card" style="margin-bottom:16px">
+    <div class="sec-title">${icon('alert')} Produtos do PDV com estoque e sem ligação ao site (${semVinc.length})</div>
+    <p style="font-size:12px;color:var(--text2);margin-bottom:10px">Ligue ao produto do site para o estoque ir junto. Se o produto não vende no site, marque <strong>Não vende no site</strong> e ele sai desta lista.</p>
+    <div class="table-wrap"><table><thead><tr><th>Produto no PDV</th><th>Produto do site</th><th></th></tr></thead><tbody>
+      ${semVinc.map(p=>{ const sug=sugestaoSite(p); return `<tr>
+        <td><strong>${escV(p.nome)}</strong><div style="font-size:11px;color:var(--text3)">${Number(p.qtd)||0} par(es) · ${escV(gradeTxt(p))}</div></td>
+        <td><select class="form-control" id="est-lig-${p.id}" style="min-width:220px"><option value="">— escolha —</option>${livres.map(r=>`<option value="${r.nuvem_id}" ${sug&&sug.nuvem_id===r.nuvem_id?'selected':''}>${escV(r.nome_nuvem)}</option>`).join('')}</select>
+          ${sug?`<div style="font-size:11px;color:var(--green,#2e7d32);margin-top:3px">Sugestão pelo nome: ${escV(sug.nome_nuvem)}</div>`:''}</td>
+        <td><div class="flex" style="gap:4px;flex-wrap:wrap"><button class="btn primary" onclick="ligarProdutoSite('${p.id}')">${icon('check')} Ligar</button>
+          <button class="btn" onclick="ignorarProdutoSite('${p.id}',true)">Não vende no site</button></div></td></tr>`; }).join('')||'<tr><td colspan="3" style="text-align:center;color:var(--text3)">Todos os produtos com estoque estão ligados ao site.</td></tr>'}
+    </tbody></table></div>
+    ${_est.ign.length?`<div style="margin-top:8px"><a href="#" onclick="_est.verIgn=!_est.verIgn;desenharEstoqueSite();return false" style="font-size:12px">${_est.verIgn?'Esconder':'Ver'} os ${_est.ign.length} marcados como "não vende no site"</a>
+      ${_est.verIgn?`<div style="margin-top:6px">${_est.ign.map(x=>`<div class="flex" style="gap:8px;align-items:center;font-size:12px;padding:3px 0">${escV(nomeProd(x.produto_id))} <button class="btn xs" onclick="ignorarProdutoSite('${x.produto_id}',false)">Desfazer</button></div>`).join('')}</div>`:''}</div>`:''}
+  </div>
+
+  <div class="card" style="margin-bottom:16px">
+    <div class="sec-title">${icon('lock')} Exceções (nunca sincroniza)</div>
+    <p style="font-size:12px;color:var(--text2);margin-bottom:8px">Produtos do site que o PDV não mexe no estoque.</p>
+    ${_est.exc.map(x=>`<div class="flex" style="gap:8px;align-items:center;font-size:13px;padding:4px 0"><strong>${escV(x.nome||x.nuvem_id)}</strong>${x.motivo?`<span style="color:var(--text3);font-size:11px">${escV(x.motivo)}</span>`:''}<button class="btn xs" onclick="excecaoSite('${x.nuvem_id}',false)">Remover</button></div>`).join('')||'<div style="font-size:12px;color:var(--text3)">Nenhuma.</div>'}
+    <div class="flex" style="gap:6px;margin-top:8px;flex-wrap:wrap"><select class="form-control" id="est-exc-nova" style="max-width:340px"><option value="">— produto do site —</option>${(_vinc.lista||[]).filter(r=>!_est.exc.some(x=>x.nuvem_id===r.nuvem_id)).sort((a,b)=>(a.nome_nuvem||'').localeCompare(b.nome_nuvem||'','pt-BR')).map(r=>`<option value="${r.nuvem_id}">${escV(r.nome_nuvem)}</option>`).join('')}</select>
+      <button class="btn" onclick="excecaoSite(document.getElementById('est-exc-nova').value,true)">${icon('plus')} Adicionar exceção</button></div>
+  </div>
+
+  <div class="card" style="margin-bottom:16px">
+    <div class="sec-title">${icon('clock')} Últimos envios ao site</div>
+    <div class="table-wrap"><table><thead><tr><th>Produto</th><th>Situação</th><th>O que mudou</th><th></th></tr></thead><tbody>
+      ${_est.fila.map(f=>{ const [rot,cor]=rotSt[f.status]||[f.status,'']; const mud=(f.detalhe?.mudou||[]).map(m=>`nº${escV(m.tam)}: ${m.de}→${m.para}`).join(', ');
+        return `<tr><td>${escV(nomeProd(f.produto_id))}<div style="font-size:11px;color:var(--text3)">${escV(haQuanto(f.enviado_em||f.pedido_em))}</div></td>
+        <td><span class="badge ${cor}">${rot}</span></td>
+        <td style="font-size:12px">${mud||'—'}${f.erro?`<div style="color:var(--red,#c0392b)">${escV(f.erro)}</div>`:''}</td>
+        <td>${f.status==='erro'||f.status==='sem_vinculo'?`<button class="btn xs" onclick="reenviarEstoqueSite('${f.produto_id}')">Tentar de novo</button>`:''}</td></tr>`; }).join('')||'<tr><td colspan="4" style="text-align:center;color:var(--text3)">Nada enviado ainda.</td></tr>'}
+    </tbody></table></div>
+  </div>`;
+}
+async function acaoEstoque(msg,fn){
+  if(_est.ocupado) return; _est.ocupado=true;
+  try{ showLoading(true,msg); return await fn(); }
+  catch(e){ notify(e.message,'err',7000); }
+  finally{ showLoading(false); _est.ocupado=false; }
+}
+async function cfgEstoqueSite(v){
+  const msg=v?'Ligar a sincronização de estoque com o site?\n\nA partir de agora, toda mudança de estoque no PDV vai para o site em segundos.\n\nCombinado: estoque só se mexe pelo PDV. Ajuste feito direto na Nuvemshop é desfeito na próxima mudança daquele produto.'
+             :'Desligar a sincronização? O site para de receber o estoque do PDV (as mudanças ficam guardadas na fila).';
+  if(!confirm(msg)) return;
+  const r=await acaoEstoque('Salvando...',()=>sbRpc('nuvem_estoque_configurar',{p_ativo:!!v}));
+  if(r){ _ns.status=Object.assign(_ns.status||{}, {estoque_ativo:!!v}); notify(v?'Sincronização ligada.':'Sincronização desligada.'); }
+  await carregarEstoqueSite();
+}
+async function simularEstoqueSite(){
+  const todos=[];
+  const r=await acaoEstoque('Comparando o estoque do PDV com o site (leva até 1 minuto)...',async()=>{
+    for(let off=0;off<400;off+=40){
+      const d=await chamarIntegracao({acao:'estoque_simular',offset:off,limite:40});
+      todos.push(...(d.resultados||[]));
+      if((d.processados||0)<40) break;
+    }
+    return true;
+  });
+  if(r){ _est.sim=todos; _est.simEm=new Date().toLocaleString('pt-BR'); desenharEstoqueSite(); }
+}
+async function estoqueSincronizarTudo(){
+  if(!confirm('Mandar o estoque de TODOS os produtos ligados para o site agora?\n\nSó as numerações diferentes são alteradas. O valor anterior de cada uma fica guardado.')) return;
+  const r=await acaoEstoque('Colocando todos na fila...',()=>sbRpc('nuvem_estoque_enfileirar_todos',{}));
+  if(r){ notify(`${r.na_fila} produto(s) na fila. O envio acontece em lotes nos próximos minutos.`,'ok',6000); registrarAudit('ESTOQUE_SITE','Sincronizar tudo: '+r.na_fila+' produto(s) na fila'); }
+  await carregarEstoqueSite();
+}
+async function atualizarCatalogoSite(){
+  const r=await acaoEstoque('Buscando a lista de produtos do site...',()=>chamarIntegracao({acao:'catalogo_atualizar'}));
+  if(r?.ok){ notify(`Lista atualizada: ${r.no_site} produto(s) no site, ${r.novos_ou_alterados} novo(s) ou alterado(s).`,'ok',5000); _vinc.carregado=false; renderVinculosSite(); }
+}
+async function ligarProdutoSite(pid){
+  const nid=document.getElementById('est-lig-'+pid)?.value; if(!nid) return notify('Escolha o produto do site.','warn');
+  const r=(_vinc.lista||[]).find(x=>x.nuvem_id===nid), p=(db.produtos||[]).find(x=>x.id===pid);
+  if(!confirm(`Ligar "${p?.nome}" (PDV) a "${r?.nome_nuvem}" (site)?${_ns.status?.estoque_ativo?'\n\nO estoque do PDV vai para o site em seguida.':''}`)) return;
+  const ok=await acaoEstoque('Ligando...',async()=>{ await sbPatch('catalogo_nuvem','nuvem_id=eq.'+encodeURIComponent(nid),{produto_id:pid}); return true; });
+  if(ok){ registrarAudit('VINCULO_SITE',`${r?.nome_nuvem} → ${p?.nome}`,{nuvem_id:nid,depois:pid}); notify('Produto ligado ao site.'); await carregarVinculosSite(); desenharVinculosSite(); await carregarEstoqueSite(); }
+}
+async function ignorarProdutoSite(pid,ign){
+  const r=await acaoEstoque('Salvando...',()=>sbRpc('nuvem_estoque_ignorar',{p_produto_id:pid,p_ignorar:!!ign}));
+  if(r) await carregarEstoqueSite();
+}
+async function excecaoSite(nid,on){
+  if(!nid) return notify('Escolha o produto do site.','warn');
+  let motivo=null;
+  if(on){ motivo=prompt('Motivo (opcional):'); if(motivo===null) return; }
+  else if(!confirm('Remover a exceção? O estoque desse produto passa a ser sincronizado.')) return;
+  const r=await acaoEstoque('Salvando...',()=>sbRpc('nuvem_estoque_excecao',{p_nuvem_id:nid,p_excecao:!!on,p_motivo:motivo}));
+  if(r) await carregarEstoqueSite();
+}
+async function reenviarEstoqueSite(pid){
+  const r=await acaoEstoque('Colocando na fila...',()=>sbRpc('nuvem_estoque_reenviar',{p_produto_id:pid}));
+  if(r){ notify('Produto de volta na fila.'); await carregarEstoqueSite(); }
+}
+
 async function salvarVinculoSite(nuvemId){
   if(!isAdmin()) return notify('Somente administradores.','err');
   const r=_vinc.lista.find(x=>x.nuvem_id===nuvemId); if(!r) return;
