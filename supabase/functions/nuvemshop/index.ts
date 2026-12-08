@@ -355,19 +355,20 @@ async function estoqueSincronizar(simular: boolean, opts: { offset?: number; lim
   return { ok: true, processados: ids.length, resultados };
 }
 
-// atualiza a lista de produtos do site (nome e endereço); nunca mexe no vínculo com o PDV
+// atualiza a lista de produtos do site (nome e endereço); só desfaz a ligação de produto que saiu do site
 async function catalogoAtualizar() {
   const todos: any[] = [];
+  let completo = false;
   for (let page = 1; page <= 10; page++) {
     const r = await ns(`/products?per_page=200&page=${page}&fields=id,name,handle`);
-    if (r.status === 404) break;
+    if (r.status === 404) { completo = true; break; }
     if (!r.ok) throw new Error(`Nuvemshop GET /products [${r.status}] ${(await r.text()).slice(0, 160)}`);
     const lote = await r.json();
-    if (!Array.isArray(lote) || !lote.length) break;
+    if (!Array.isArray(lote) || !lote.length) { completo = true; break; }
     todos.push(...lote);
-    if (lote.length < 200) break;
+    if (lote.length < 200) { completo = true; break; }
   }
-  const { data: ja } = await admin.from("catalogo_nuvem").select("nuvem_id,nome_nuvem,slug");
+  const { data: ja } = await admin.from("catalogo_nuvem").select("nuvem_id,nome_nuvem,slug,produto_id");
   const mapa = new Map((ja ?? []).map((x) => [String(x.nuvem_id), x]));
   const linhas = todos.map((p) => ({ nuvem_id: String(p.id), nome_nuvem: p?.name?.pt ?? Object.values(p?.name ?? {})[0] ?? "", slug: p?.handle?.pt ?? Object.values(p?.handle ?? {})[0] ?? null }))
     .filter((l) => { const a = mapa.get(l.nuvem_id); return !a || a.nome_nuvem !== l.nome_nuvem || a.slug !== l.slug; });
@@ -375,7 +376,24 @@ async function catalogoAtualizar() {
     const { error } = await admin.from("catalogo_nuvem").upsert(linhas.map((l) => ({ ...l, atualizado: new Date().toISOString() })), { onConflict: "nuvem_id" });
     if (error) throw new Error(error.message);
   }
-  return { ok: true, no_site: todos.length, novos_ou_alterados: linhas.length };
+  // produtos que saíram do site: tira da lista (a ligação fica anotada na auditoria) e o produto do PDV volta para "sem ligação"
+  let removidos: any[] = [];
+  if (completo && todos.length > 0) {
+    const noSite = new Set(todos.map((p) => String(p.id)));
+    removidos = (ja ?? []).filter((x) => !noSite.has(String(x.nuvem_id)));
+    if (removidos.length) {
+      const agora = new Date().toISOString();
+      await admin.from("auditoria").insert({
+        usuario_nome: "Atualização da lista do site", acao: "VINCULO_SITE",
+        detalhe: `Saíram do site (${removidos.length}): ${removidos.map((x) => x.nome_nuvem).join(", ")}`.slice(0, 500),
+        extra: JSON.stringify(removidos), data: agora.slice(0, 10),
+        hora: new Date().toLocaleTimeString("pt-BR", { timeZone: "America/Araguaina" }), timestamp: agora,
+      });
+      const { error } = await admin.from("catalogo_nuvem").delete().in("nuvem_id", removidos.map((x) => String(x.nuvem_id)));
+      if (error) throw new Error(error.message);
+    }
+  }
+  return { ok: true, no_site: todos.length, novos_ou_alterados: linhas.length, removidos: removidos.map((x) => x.nome_nuvem) };
 }
 
 // diagnóstico só de leitura (sem dados pessoais): formato do frete do pedido e do estoque por numeração

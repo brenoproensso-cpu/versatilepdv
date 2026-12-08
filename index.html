@@ -4124,11 +4124,11 @@ async function _fetchAndApplyData(){
   // Testar cada tabela individualmente
   const tabelas = [
     {nome:'usuarios',  url: SB_URL+'/rest/v1/rpc/fn_list_usuarios', rpc:true},
-    {nome:'produtos',  url: SB_URL+'/rest/v1/produtos?select=*'},
-    {nome:'clientes',  url: SB_URL+'/rest/v1/clientes?select=*'},
-    {nome:'vendas',    url: SB_URL+'/rest/v1/vendas?select=*&order=data.desc'},
-    {nome:'movimentos',url: SB_URL+'/rest/v1/movimentos?select=*&order=data.desc'},
-    {nome:'caixas',    url: SB_URL+'/rest/v1/caixas?select=*&order=data.desc'},
+    {nome:'produtos',  url: SB_URL+'/rest/v1/produtos?select=*&order=id.asc'},
+    {nome:'clientes',  url: SB_URL+'/rest/v1/clientes?select=*&order=id.asc'},
+    {nome:'vendas',    url: SB_URL+'/rest/v1/vendas?select=*&order=data.desc,id.desc'},
+    {nome:'movimentos',url: SB_URL+'/rest/v1/movimentos?select=*&order=data.desc,id.desc'},
+    {nome:'caixas',    url: SB_URL+'/rest/v1/caixas?select=*&order=data.desc,id.desc'},
     {nome:'taxasNuvempago', url: SB_URL+'/rest/v1/taxas_nuvempago?select=*&order=parcelas.asc'},
   ];
 
@@ -4137,10 +4137,19 @@ async function _fetchAndApplyData(){
       const opts = t.rpc
         ? {method:'POST',headers:sbH(),body:'{}'}
         : {headers:sbH()};
-      const r = await fetch(t.url, opts);
-      const txt = await r.text();
+      // o Supabase entrega no máximo 1000 linhas por vez: busca em páginas até vir tudo
+      const PAG=1000; let todos=[], r, txt, off=0;
+      for(;;){
+        r = await fetch(t.rpc?t.url:t.url+'&limit='+PAG+'&offset='+off, opts);
+        txt = await r.text();
+        if(!r.ok||t.rpc) break;
+        const pg=JSON.parse(txt); if(!Array.isArray(pg)) break;
+        todos=todos.concat(pg);
+        if(pg.length<PAG||off>=200000) break;
+        off+=PAG;
+      }
       if(r.ok){
-        const data = JSON.parse(txt);
+        const data = t.rpc ? JSON.parse(txt) : todos;
         resultados[t.nome] = Array.isArray(data) ? data : (data || []);
         console.log('OK '+t.nome+': '+(Array.isArray(data)?data.length:'loaded'));
       } else {
@@ -6048,12 +6057,13 @@ async function processarFilaExp(){
         const CH=5*1024*1024, tot=f.file.size; let fim=null;
         for(let off=0;off<tot;off+=CH){
           const parte=f.file.slice(off,Math.min(tot,off+CH));
-          const r=await postScript(t.script_url,{acao:'pedaco',ticket:t.ticket,upload_url:ini.upload_url,inicio:off,fim:off+parte.size-1,total:tot,dados:await blobB64(parte)});
+          const tk=await ticketExp(f.venda); // renova a autorização em envios longos (vídeo grande)
+          const r=await postScript(t.script_url,{acao:'pedaco',ticket:tk.ticket,upload_url:ini.upload_url,inicio:off,fim:off+parte.size-1,total:tot,dados:await blobB64(parte)});
           f.pct=Math.min(99,Math.round((off+parte.size)*100/tot)); desenharFilaCaptura();
           if(r.file_id) fim=r.file_id;
         }
         if(!fim) throw new Error('o Drive não confirmou o arquivo');
-        await chamarMidia({acao:'registrar',ticket:t.ticket,drive_file_id:fim,pasta_id:ini.pasta_id,nome:f.nome,mime:f.file.type,tamanho:tot});
+        await chamarMidia({acao:'registrar',ticket:(await ticketExp(f.venda)).ticket,drive_file_id:fim,pasta_id:ini.pasta_id,nome:f.nome,mime:f.file.type,tamanho:tot});
         f.ok=true; f.pct=100;
         _exp.midias.unshift({venda_id:f.venda,tipo:(f.file.type||'').startsWith('video')?'video':'foto',nome:f.nome,criado_em:new Date().toISOString(),drive_file_id:fim});
         if(!expDe(f.venda)) _exp.lista.unshift({venda_id:f.venda,status:'preparado',criado_em:new Date().toISOString(),drive_pasta_link:'https://drive.google.com/drive/folders/'+ini.pasta_id,criado_por:ses?.usuario?.nome});
@@ -6631,7 +6641,7 @@ async function estoqueSincronizarTudo(){
 }
 async function atualizarCatalogoSite(){
   const r=await acaoEstoque('Buscando a lista de produtos do site...',()=>chamarIntegracao({acao:'catalogo_atualizar'}));
-  if(r?.ok){ notify(`Lista atualizada: ${r.no_site} produto(s) no site, ${r.novos_ou_alterados} novo(s) ou alterado(s).`,'ok',5000); _vinc.carregado=false; renderVinculosSite(); }
+  if(r?.ok){ const rem=r.removidos||[]; notify(`Lista atualizada: ${r.no_site} produto(s) no site, ${r.novos_ou_alterados} novo(s) ou alterado(s).${rem.length?` ${rem.length} saíram do site (${rem.join(', ')}): os produtos do PDV ligados a eles voltaram para "sem ligação".`:''}`,'ok',rem.length?12000:5000); _vinc.carregado=false; renderVinculosSite(); }
 }
 async function ligarProdutoSite(pid){
   const nid=document.getElementById('est-lig-'+pid)?.value; if(!nid) return notify('Escolha o produto do site.','warn');
