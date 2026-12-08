@@ -755,6 +755,7 @@ function podeVerFinanceiro(){
 function temPerm(page){
   if(page==='financeiro') return podeVerFinanceiro();
   if(page==='site'||page==='envios') return isAdmin();
+  if(page==='expedicao') return !!ses?.usuario;
   return !!getPerms(ses?.usuario)[page];
 }
 function ehBreno(){
@@ -1285,6 +1286,7 @@ const NAV=[
   {id:'configuracoes',ic:'gear',lb:'Configurações',roles:['admin']},
   {id:'site',ic:'cloud',lb:'Site (Nuvemshop)',roles:['admin']},
   {id:'envios',ic:'truck',lb:'Envios',roles:['admin']},
+  {id:'expedicao',ic:'gift',lb:'Expedição',roles:['admin','vendedor']},
   {id:'trocas',ic:'exchange',lb:'Trocas',roles:['admin','vendedor']},
 ];
 // --- NAV REORDER com drag-and-drop ---
@@ -1359,10 +1361,10 @@ function goTo(pg){
   document.getElementById('page').style.padding='';
   document.querySelectorAll('.nav-item').forEach(el=>el.classList.remove('active'));
   const ni=document.getElementById('ni-'+pg);if(ni)ni.classList.add('active');
-  const titles={dashboard:'Painel',venda:'Nova Venda',estoque:'Estoque',clientes:'Clientes',historico:'Histórico de Vendas',caixa:'Fechamento de Caixa',ranking:'Ranking',vendedores:'Comissões por Vendedor',financeiro:'Financeiro',usuarios:'Usuários',relatorios:'Relatórios',auditoria:'Auditoria — Movimentações',configuracoes:'Configurações',site:'Site (Nuvemshop)',envios:'Envios',trocas:'Trocas de Produtos'};
+  const titles={dashboard:'Painel',venda:'Nova Venda',estoque:'Estoque',clientes:'Clientes',historico:'Histórico de Vendas',caixa:'Fechamento de Caixa',ranking:'Ranking',vendedores:'Comissões por Vendedor',financeiro:'Financeiro',usuarios:'Usuários',relatorios:'Relatórios',auditoria:'Auditoria — Movimentações',configuracoes:'Configurações',site:'Site (Nuvemshop)',envios:'Envios',expedicao:'Expedição',trocas:'Trocas de Produtos'};
   document.getElementById('tbar-title').textContent=titles[pg]||pg;
   document.getElementById('tbar-actions').innerHTML='<button class="btn" onclick="abrirModalMeta()">'+icon('target')+' Definir Metas</button>';
-  ({dashboard:pgDashboard,venda:pgVenda,estoque:pgEstoque,clientes:pgClientes,historico:pgHistorico,caixa:pgCaixa,ranking:pgRanking,vendedores:pgVendedores,financeiro:pgFinanceiro,usuarios:pgUsuarios,relatorios:pgRelatorios,auditoria:pgAuditoria,configuracoes:pgConfiguracoes,site:pgSite,envios:pgEnvios,trocas:pgTrocas})[pg]?.();
+  ({dashboard:pgDashboard,venda:pgVenda,estoque:pgEstoque,clientes:pgClientes,historico:pgHistorico,caixa:pgCaixa,ranking:pgRanking,vendedores:pgVendedores,financeiro:pgFinanceiro,usuarios:pgUsuarios,relatorios:pgRelatorios,auditoria:pgAuditoria,configuracoes:pgConfiguracoes,site:pgSite,envios:pgEnvios,expedicao:pgExpedicao,trocas:pgTrocas})[pg]?.();
 }
 
 // ============================================================
@@ -5209,12 +5211,16 @@ function pgEnvios(){
 }
 async function carregarEnvios(){
   try{
-    const [l,a,m,c]=await Promise.all([
+    const [l,a,m,c,ex,md]=await Promise.all([
       sbGet('envios','limit=3000','data_criacao.desc.nullslast','*'),
       sbGet('envio_avisos','limit=10000','avisado_em.desc','envio_id,tipo_aviso,avisado_em,avisado_por,pulado'),
       sbGet('envio_modelos_mensagem','','ordem.asc','*'),
-      sbGet('envio_config','','','chave,valor')
+      sbGet('envio_config','','','chave,valor'),
+      sbGet('expedicoes','','criado_em.desc','venda_id,drive_pasta_link,criado_por,criado_em,status').catch(()=>[]),
+      sbGet('expedicao_midias','limit=5000','criado_em.desc','venda_id,tipo').catch(()=>[])
     ]);
+    _env.exp={}; (ex||[]).forEach(x=>{ _env.exp[x.venda_id]={...x,fotos:0,videos:0}; });
+    (md||[]).forEach(x=>{ const e=_env.exp[x.venda_id]; if(e){ x.tipo==='video'?e.videos++:e.fotos++; } });
     _env.lista=l||[]; _env.modelos=m||[];
     _env.av={}; (a||[]).forEach(x=>{ (_env.av[x.envio_id]=_env.av[x.envio_id]||{})[x.tipo_aviso]=x; });
     _env.cfg=Object.fromEntries((c||[]).map(x=>[x.chave,x.valor||'']));
@@ -5533,6 +5539,7 @@ function cartaoEnvio(e){
       <div style="text-align:right;flex-shrink:0"><span class="badge ${ENV_COR[e.status_atual]||''}">${escV(ENV_ST[e.status_atual]||e.status_atual)}</span>${e.atrasado&&!e.finalizado?'<div style="margin-top:4px"><span class="badge red">atrasado</span></div>':''}</div>
     </div>
     ${reguaAvisos(e)}
+    ${e.venda_id&&_env.exp?.[e.venda_id]?(()=>{const x=_env.exp[e.venda_id];return `<div class="text-xs" style="margin-top:6px;color:var(--green)">📷 Material do envio: ${x.fotos} foto(s)${x.videos?' + '+x.videos+' vídeo(s)':''}${x.criado_por?' · '+escV(x.criado_por):''} ${x.drive_pasta_link?`<a href="${escV(x.drive_pasta_link)}" target="_blank" rel="noopener">abrir no Drive</a>`:''}</div>`;})():''}
     <div class="flex" style="gap:4px;flex-wrap:wrap;margin-top:8px">
       ${pend?`<button class="btn xs primary" onclick="abrirEtapaAviso(${e.id},'${pend}')">${icon('chat')} Avisar agora</button>`:''}
       <button class="btn xs" onclick="verEnvio(${e.id})">${aberto?'Fechar histórico':'Histórico'}</button>
@@ -5669,6 +5676,14 @@ function desenharMensagensEnvios(){
   const el=document.getElementById('env-aba'), c=_env.cfg;
   const lk=[['link_correios','Correios'],['link_jet','J&T Express'],['link_jadlog','Jadlog'],['link_loggi','Loggi'],['link_outros','Outras']];
   el.innerHTML=`<div class="card" style="margin-bottom:14px">
+    <div class="sec-title">${icon('cloud')} Google Drive (fotos e vídeos da Expedição)</div>
+    <div class="text-xs text-dim" style="margin-bottom:8px">Cole aqui o endereço do programa instalado no seu Google (termina em /exec). O passo a passo está no arquivo google-drive/COMO-INSTALAR.md.</div>
+    <div class="flex" style="gap:6px;flex-wrap:wrap"><input class="form-control" id="env-cfg-drive_script_url" style="flex:1;min-width:220px" value="${escV(c.drive_script_url||'')}" placeholder="https://script.google.com/macros/s/.../exec">
+      <button class="btn primary" onclick="salvarCfgEnvio('drive_script_url')">${icon('save')}</button>
+      <button class="btn" onclick="testarDrive()">Testar conexão</button></div>
+    ${c.drive_script_url?'<div class="text-xs" style="color:var(--green);margin-top:6px">✓ Conectado</div>':'<div class="text-xs" style="color:var(--amber);margin-top:6px">Ainda não conectado: a Expedição não consegue guardar fotos.</div>'}
+  </div>
+  <div class="card" style="margin-bottom:14px">
     <div class="sec-title">${icon('ticket')} Cupom e links de rastreio</div>
     <div class="form-group"><label class="form-label">Cupom usado nas mensagens ({cupom})</label>
       <div class="flex" style="gap:6px"><input class="form-control" id="env-cfg-cupom" value="${escV(c.cupom||'')}" placeholder="Ex: VOLTEI10"><button class="btn primary" onclick="salvarCfgEnvio('cupom')">${icon('save')}</button></div></div>
@@ -5692,9 +5707,18 @@ async function acaoEnvio(msg,fn){
 }
 async function salvarCfgEnvio(k){
   const v=document.getElementById('env-cfg-'+k)?.value||'';
-  if(k!=='cupom'&&v&&(!v.includes('{codigo}')||!/^https:\/\//.test(v.trim()))){ notify('O link precisa começar com https:// e ter {codigo}.','err'); return; }
+  if(k==='drive_script_url'){ if(v&&!/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(v.trim())){ notify('Cole o endereço do aplicativo da Web do Google (termina em /exec).','err',6000); return; } }
+  else if(k!=='cupom'&&v&&(!v.includes('{codigo}')||!/^https:\/\//.test(v.trim()))){ notify('O link precisa começar com https:// e ter {codigo}.','err'); return; }
   const r=await acaoEnvio('Salvando...',()=>sbRpc('envio_salvar_config',{p_chave:k,p_valor:v}));
-  if(r){ _env.cfg[k]=v.trim(); notify('Salvo.'); }
+  if(r){ _env.cfg[k]=v.trim(); notify('Salvo.'); if(k==='drive_script_url'){ _exp.cfg=null; desenharMensagensEnvios(); } }
+}
+async function testarDrive(){
+  const url=(document.getElementById('env-cfg-drive_script_url')?.value||'').trim();
+  if(!url) return notify('Cole o endereço primeiro.','warn');
+  try{ showLoading(true,'Testando...'); const r=await fetch(url,{redirect:'follow'}); const d=await r.json();
+    notify(d.ok?'Conexão com o Google Drive OK.':'O programa respondeu, mas com erro.',d.ok?'ok':'err',5000); }
+  catch(e){ notify('Não consegui falar com o programa do Google. Confira se a implantação está como "Qualquer pessoa".','err',8000); }
+  finally{ showLoading(false); }
 }
 async function salvarModeloEnvio(t){
   const v=document.getElementById('env-mod-'+t)?.value||'';
@@ -5824,6 +5848,201 @@ async function atualizarEnviosAgora(){
     notify(erros.length?'Atualizado com falha em '+erros.join(' | '):'Envios atualizados.',erros.length?'err':'ok',erros.length?8000:2800);
     await carregarEnvios();
   }
+}
+
+// ============================================================
+// EXPEDIÇÃO: fotos e vídeos do produto antes de sair (entrega em Palmas ou envio).
+// Os arquivos vão em qualidade original para o Google Drive da loja (programa do Google, ver google-drive/).
+// ============================================================
+let _exp={aba:'preparar',busca:'',lista:[],midias:[],cfg:null,carregado:false,tk:{},fila:[],subindo:false,abertaVenda:null};
+const EXP_DIAS=15;
+function pgExpedicao(){
+  document.getElementById('tbar-actions').innerHTML='';
+  document.getElementById('page').innerHTML='<div id="exp-root"><div class="card">Carregando...</div></div>';
+  carregarExpedicao();
+}
+async function carregarExpedicao(){
+  try{
+    const desde=new Date(Date.now()-40*86400000).toISOString();
+    const [l,m,c]=await Promise.all([
+      sbGet('expedicoes','criado_em=gte.'+desde,'criado_em.desc','*'),
+      sbGet('expedicao_midias','criado_em=gte.'+desde+'&limit=3000','criado_em.desc','venda_id,tipo,nome,criado_em,criado_por,drive_file_id'),
+      sbRpc('expedicao_config',{}).catch(()=>({})),
+    ]);
+    _exp.lista=l||[]; _exp.midias=m||[]; _exp.cfg=c||{}; _exp.carregado=true;
+  }catch(e){ const el=document.getElementById('exp-root'); if(el) el.innerHTML='<div class="card">Erro ao carregar: '+escV(e.message)+'</div>'; return; }
+  desenharExpedicao();
+}
+function expDe(vid){ return _exp.lista.find(x=>x.venda_id===vid); }
+function midiasDe(vid){ return _exp.midias.filter(x=>x.venda_id===vid); }
+function vendasDeSaida(){
+  const lim=Date.now()-EXP_DIAS*86400000;
+  return (db.vendas||[]).filter(v=>(v.entrega==='entrega_palmas'||v.entrega==='envio')&&v.data&&new Date(v.data).getTime()>=lim);
+}
+function itensTxt(v){ return (v.itens||[]).map(i=>`${(i.qtd||1)>1?i.qtd+'× ':''}${i.nome}${i.tam?' nº'+i.tam:''}`).join(' + '); }
+function desenharExpedicao(){
+  const el=document.getElementById('exp-root'); if(!el) return;
+  const hoje=diaBR(new Date());
+  const todas=vendasDeSaida();
+  const b=_exp.busca.trim().toLowerCase();
+  const filtra=v=>!b||[v.id,v.clienteNome,itensTxt(v)].some(x=>String(x||'').toLowerCase().includes(b));
+  const preparar=todas.filter(v=>!expDe(v.id)).filter(filtra);
+  const naRua=todas.filter(v=>expDe(v.id)?.status==='saiu').filter(filtra);
+  const feitos=todas.filter(v=>{const e=expDe(v.id);return e&&(diaBR(e.criado_em)===hoje||diaBR(e.entregue_em)===hoje||diaBR(e.saiu_em)===hoje);}).filter(filtra);
+  const abas=[['preparar',`📦 Para preparar (${preparar.length})`],['rua',`🛵 Na rua (${naRua.length})`],['feitos',`✓ Feitos hoje (${feitos.length})`]];
+  const lista={preparar,rua:naRua,feitos}[_exp.aba];
+  const semDrive=!_exp.cfg?.drive_script_url;
+  el.innerHTML=`
+  ${semDrive?`<div class="card" style="margin-bottom:10px;border-color:var(--amber)"><strong style="color:var(--amber)">${icon('alert')} Google Drive ainda não conectado</strong><div class="text-xs text-dim" style="margin-top:4px">As fotos só podem ser guardadas depois que o administrador conectar o Drive (Envios → Mensagens → Google Drive).</div></div>`:''}
+  <div class="flex" style="gap:6px;flex-wrap:wrap;margin-bottom:10px">
+    ${abas.map(([id,lb])=>`<button class="btn ${_exp.aba===id?'primary':''}" onclick="_exp.aba='${id}';desenharExpedicao()">${lb}</button>`).join('')}
+  </div>
+  <input class="form-control" id="exp-busca" placeholder="Buscar cliente, venda ou produto..." value="${escV(_exp.busca)}" style="margin-bottom:10px"
+    oninput="_exp.busca=this.value;clearTimeout(_exp._t);_exp._t=setTimeout(()=>{desenharExpedicao();const i=document.getElementById('exp-busca');if(i){i.focus();i.setSelectionRange(i.value.length,i.value.length);}},300)">
+  <div class="text-xs text-dim" style="margin-bottom:8px">${_exp.aba==='preparar'?`Vendas online com entrega em Palmas ou envio, dos últimos ${EXP_DIAS} dias, que ainda não têm fotos. Toque para registrar.`:_exp.aba==='rua'?'Entregas em Palmas que já saíram da loja. Toque em "Entregue" quando chegar ao cliente.':'Registrado hoje.'}</div>
+  <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(${window.innerWidth<700?'260px':'360px'},1fr));gap:8px">
+    ${lista.map(v=>{ const e=expDe(v.id), md=midiasDe(v.id), fotos=md.filter(x=>x.tipo==='foto').length, vids=md.filter(x=>x.tipo==='video').length;
+      return `<div class="card" style="padding:12px;margin:0;cursor:pointer" onclick="abrirCaptura('${escV(v.id)}')">
+        <div class="flex" style="justify-content:space-between;gap:8px;align-items:flex-start">
+          <div style="min-width:0"><strong>${escV(nomeBonito(v.clienteNome||'Sem cliente'))}</strong> <span class="text-xs text-dim">· ${escV(v.id)}</span>
+            <div style="font-size:12px;color:var(--text2)">${escV(itensTxt(v))}</div>
+            <div class="text-xs text-dim">${v.entrega==='entrega_palmas'?'🛵 Entrega em Palmas':'📦 Envio'} · ${escV(fmtDiaE(diaBR(v.data)))}${v.vendedor?' · '+escV(v.vendedor):''}</div>
+            ${md.length?`<div class="text-xs" style="color:var(--green);margin-top:3px">✓ ${fotos} foto(s)${vids?' + '+vids+' vídeo(s)':''}${e?.criado_por?' · '+escV(e.criado_por):''}</div>`:''}
+          </div>
+          <span style="font-size:26px">${_exp.aba==='rua'?'🛵':'📷'}</span>
+        </div>
+        ${_exp.aba==='rua'?`<button class="btn primary" style="margin-top:8px;width:100%" onclick="event.stopPropagation();marcarExpedicao('${escV(v.id)}','entregue')">${icon('check')} Entregue</button>`:''}
+      </div>`; }).join('')||`<div class="card" style="text-align:center;color:var(--text3)">${_exp.aba==='preparar'?'Nada para preparar 🎉':'Nada aqui.'}</div>`}
+  </div>`;
+}
+// ---------- tela de captura ----------
+function abrirCaptura(vid){
+  const v=(db.vendas||[]).find(x=>x.id===vid); if(!v) return;
+  _exp.abertaVenda=vid;
+  const old=document.getElementById('mexp'); if(old) old.remove();
+  const bd=document.createElement('div'); bd.className='modal-backdrop'; bd.id='mexp';
+  bd.innerHTML=`<div class="modal" style="max-width:520px">
+    <div class="modal-header"><div class="modal-title">${escV(nomeBonito(v.clienteNome||'Sem cliente'))} · ${escV(v.id)}</div><button class="modal-close" onclick="fecharCaptura()">×</button></div>
+    <div style="font-size:13px;color:var(--text2);margin-bottom:12px">${escV(itensTxt(v))}<div class="text-xs text-dim">${v.entrega==='entrega_palmas'?'🛵 Entrega em Palmas':'📦 Envio por transportadora'}</div></div>
+    <label class="btn primary" style="width:100%;justify-content:center;height:54px;font-size:16px;margin-bottom:8px">📷 Tirar foto
+      <input type="file" accept="image/*" capture="environment" multiple style="display:none" onchange="adicionarArquivos(this.files);this.value=''"></label>
+    <div class="flex" style="gap:8px;margin-bottom:10px">
+      <label class="btn" style="flex:1;justify-content:center;height:44px">🎥 Gravar vídeo <span class="text-xs text-dim">(opcional)</span>
+        <input type="file" accept="video/*" capture="environment" style="display:none" onchange="adicionarArquivos(this.files);this.value=''"></label>
+      <label class="btn" style="flex:1;justify-content:center;height:44px">🖼 Da galeria
+        <input type="file" accept="image/*,video/*" multiple style="display:none" onchange="adicionarArquivos(this.files);this.value=''"></label>
+    </div>
+    <div class="text-xs text-dim" style="margin-bottom:8px">Dica: par inteiro, laterais, sola e a etiqueta com a numeração. Vai na qualidade original; vídeo grande demora mais (prefira o Wi-Fi da loja).</div>
+    <div id="mexp-lista" style="margin-bottom:10px"></div>
+    <div class="form-group"><label class="form-label">Observação (opcional)</label><input class="form-control" id="mexp-obs" maxlength="300" placeholder="Ex.: caixa com amassado leve"></div>
+    <div class="flex" style="gap:8px;flex-wrap:wrap">
+      <button class="btn primary" style="flex:1;justify-content:center;height:46px;background:var(--green);border-color:var(--green);color:#0d2a17" onclick="concluirCaptura('preparado')">${icon('check')} Concluir</button>
+      ${v.entrega==='entrega_palmas'?`<button class="btn" style="flex:1;justify-content:center;height:46px" onclick="concluirCaptura('saiu')">🛵 Concluir e saiu para entrega</button>`:''}
+    </div>
+  </div>`;
+  document.body.appendChild(bd);
+  desenharFilaCaptura();
+}
+function desenharFilaCaptura(){
+  const el=document.getElementById('mexp-lista'); if(!el) return;
+  const vid=_exp.abertaVenda, ja=midiasDe(vid), fila=_exp.fila.filter(f=>f.venda===vid);
+  el.innerHTML=(ja.length?`<div class="text-xs" style="color:var(--green);margin-bottom:6px">✓ Já guardados no Drive: ${ja.length} arquivo(s)</div>`:'')+
+    fila.map(f=>`<div style="display:flex;gap:8px;align-items:center;padding:6px 0;border-top:1px solid var(--border)">
+      <span style="font-size:20px">${f.file.type.startsWith('video')?'🎥':'🖼'}</span>
+      <div style="flex:1;min-width:0"><div class="text-xs" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escV(f.nome)} · ${(f.file.size/1048576).toFixed(1).replace('.',',')} MB</div>
+        <div style="height:6px;border-radius:6px;background:var(--bg3);overflow:hidden;margin-top:3px"><i style="display:block;height:100%;width:${f.pct}%;background:${f.erro?'var(--red)':'var(--green)'}"></i></div>
+        <div class="text-xs" style="color:${f.erro?'var(--red)':'var(--text3)'}">${f.erro?escV(f.erro):f.ok?'✓ no Drive':f.pct>0?'Enviando… '+f.pct+'%':'Na fila'}</div></div>
+      ${f.erro?`<button class="btn xs" onclick="tentarDeNovoArquivo(${f.id})">Tentar de novo</button>`:''}
+    </div>`).join('');
+}
+let _expSeq=0;
+function adicionarArquivos(files){
+  const vid=_exp.abertaVenda; if(!vid||!files?.length) return;
+  if(!_exp.cfg?.drive_script_url){ notify('O Google Drive ainda não foi conectado. Peça ao administrador.','err',6000); return; }
+  let n=midiasDe(vid).length+_exp.fila.filter(f=>f.venda===vid).length;
+  [...files].forEach(file=>{
+    n++; const ext=(file.name.split('.').pop()||'').toLowerCase().replace(/[^a-z0-9]/g,'')||(file.type.startsWith('video')?'mp4':'jpg');
+    _exp.fila.push({id:++_expSeq,venda:vid,file,nome:`${String(n).padStart(2,'0')}-${file.type.startsWith('video')?'video':'foto'}.${ext}`,pct:0,ok:false,erro:null});
+  });
+  desenharFilaCaptura(); processarFilaExp();
+}
+function tentarDeNovoArquivo(id){ const f=_exp.fila.find(x=>x.id===id); if(f){ f.erro=null; f.pct=0; desenharFilaCaptura(); processarFilaExp(); } }
+async function chamarMidia(corpo){
+  await garantirToken();
+  const r=await fetch(SB_URL+'/functions/v1/midia',{method:'POST',headers:sbH(),body:JSON.stringify(corpo)});
+  let d=null; try{ d=await r.json(); }catch(e){}
+  if(!r.ok) throw new Error((d&&d.erro)||('Erro '+r.status));
+  return d;
+}
+async function ticketExp(vid){
+  const t=_exp.tk[vid];
+  if(t&&Date.now()-t.em<12*60000) return t;
+  const d=await chamarMidia({acao:'ticket',venda_id:vid});
+  return (_exp.tk[vid]={...d,em:Date.now()});
+}
+async function postScript(url,corpo,tent=1){
+  try{
+    const r=await fetch(url,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(corpo),redirect:'follow'});
+    const d=await r.json();
+    if(!d.ok) throw new Error(d.erro||'falhou');
+    return d;
+  }catch(e){
+    if(tent<3&&!/autoriza/.test(e.message)){ await new Promise(ok=>setTimeout(ok,1500*tent)); return postScript(url,corpo,tent+1); }
+    throw e;
+  }
+}
+function blobB64(blob){ return new Promise((ok,err)=>{ const r=new FileReader(); r.onload=()=>ok(String(r.result).split(',')[1]||''); r.onerror=()=>err(r.error); r.readAsDataURL(blob); }); }
+async function processarFilaExp(){
+  if(_exp.subindo) return; _exp.subindo=true;
+  try{
+    let f;
+    while((f=_exp.fila.find(x=>!x.ok&&!x.erro))){
+      try{
+        const t=await ticketExp(f.venda);
+        const ini=await postScript(t.script_url,{acao:'iniciar',ticket:t.ticket,nome:f.nome,mime:f.file.type||'application/octet-stream',tamanho:f.file.size});
+        const CH=5*1024*1024, tot=f.file.size; let fim=null;
+        for(let off=0;off<tot;off+=CH){
+          const parte=f.file.slice(off,Math.min(tot,off+CH));
+          const r=await postScript(t.script_url,{acao:'pedaco',ticket:t.ticket,upload_url:ini.upload_url,inicio:off,fim:off+parte.size-1,total:tot,dados:await blobB64(parte)});
+          f.pct=Math.min(99,Math.round((off+parte.size)*100/tot)); desenharFilaCaptura();
+          if(r.file_id) fim=r.file_id;
+        }
+        if(!fim) throw new Error('o Drive não confirmou o arquivo');
+        await chamarMidia({acao:'registrar',ticket:t.ticket,drive_file_id:fim,pasta_id:ini.pasta_id,nome:f.nome,mime:f.file.type,tamanho:tot});
+        f.ok=true; f.pct=100;
+        _exp.midias.unshift({venda_id:f.venda,tipo:(f.file.type||'').startsWith('video')?'video':'foto',nome:f.nome,criado_em:new Date().toISOString(),drive_file_id:fim});
+        if(!expDe(f.venda)) _exp.lista.unshift({venda_id:f.venda,status:'preparado',criado_em:new Date().toISOString(),drive_pasta_link:'https://drive.google.com/drive/folders/'+ini.pasta_id,criado_por:ses?.usuario?.nome});
+      }catch(e){ f.erro=String(e.message||e).slice(0,140); if(/autoriza/i.test(f.erro)) delete _exp.tk[f.venda]; }
+      desenharFilaCaptura();
+    }
+  } finally { _exp.subindo=false; }
+}
+function fecharCaptura(){
+  const vid=_exp.abertaVenda, pend=_exp.fila.filter(f=>f.venda===vid&&!f.ok&&!f.erro).length;
+  if(pend&&!confirm(`Ainda ${pend} arquivo(s) enviando. Pode fechar: o envio continua enquanto o PDV estiver aberto. Fechar?`)) return;
+  document.getElementById('mexp')?.remove(); _exp.abertaVenda=null; desenharExpedicao();
+}
+async function concluirCaptura(status){
+  const vid=_exp.abertaVenda; if(!vid) return;
+  const fila=_exp.fila.filter(f=>f.venda===vid);
+  if(fila.some(f=>f.erro)&&!confirm('Algum arquivo deu erro e não foi para o Drive. Concluir mesmo assim?')) return;
+  if(!midiasDe(vid).length&&!fila.length&&!confirm('Nenhuma foto foi registrada. Concluir sem foto?')) return;
+  const obs=document.getElementById('mexp-obs')?.value||'';
+  try{
+    await sbRpc('expedicao_marcar',{p_venda_id:vid,p_status:status,p_obs:obs||null});
+    const e=expDe(vid); if(e){ e.status=status; if(obs) e.obs=obs; } else _exp.lista.unshift({venda_id:vid,status,criado_em:new Date().toISOString(),criado_por:ses?.usuario?.nome,obs});
+    const pend=fila.filter(f=>!f.ok&&!f.erro).length;
+    notify(status==='saiu'?'Registrado: saiu para entrega.':(pend?`Concluído. ${pend} arquivo(s) ainda subindo para o Drive.`:'Material salvo.'));
+    document.getElementById('mexp')?.remove(); _exp.abertaVenda=null; desenharExpedicao();
+  }catch(e){ notify(e.message,'err',6000); }
+}
+async function marcarExpedicao(vid,status){
+  if(status==='entregue'&&!confirm('Confirmar que foi entregue ao cliente?')) return;
+  try{
+    await sbRpc('expedicao_marcar',{p_venda_id:vid,p_status:status,p_obs:null});
+    const e=expDe(vid); if(e){ e.status=status; if(status==='entregue') e.entregue_em=new Date().toISOString(); }
+    notify(status==='entregue'?'Entrega registrada.':'Atualizado.'); desenharExpedicao();
+  }catch(e){ notify(e.message,'err',6000); }
 }
 
 function pgSite(){
