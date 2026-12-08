@@ -5854,7 +5854,7 @@ async function atualizarEnviosAgora(){
 // EXPEDIÇÃO: fotos e vídeos do produto antes de sair (entrega em Palmas ou envio).
 // Os arquivos vão em qualidade original para o Google Drive da loja (programa do Google, ver google-drive/).
 // ============================================================
-let _exp={aba:'preparar',busca:'',lista:[],midias:[],cfg:null,carregado:false,tk:{},fila:[],subindo:false,abertaVenda:null};
+let _exp={aba:'preparar',busca:'',hPer:'30',hFiltro:'todos',lista:[],midias:[],cfg:null,carregado:false,tk:{},fila:[],subindo:false,abertaVenda:null};
 const EXP_DIAS=15;
 function pgExpedicao(){
   document.getElementById('tbar-actions').innerHTML='';
@@ -5863,10 +5863,10 @@ function pgExpedicao(){
 }
 async function carregarExpedicao(){
   try{
-    const desde=new Date(Date.now()-40*86400000).toISOString();
+    const desde=new Date(Date.now()-100*86400000).toISOString();
     const [l,m,c]=await Promise.all([
       sbGet('expedicoes','criado_em=gte.'+desde,'criado_em.desc','*'),
-      sbGet('expedicao_midias','criado_em=gte.'+desde+'&limit=3000','criado_em.desc','venda_id,tipo,nome,criado_em,criado_por,drive_file_id'),
+      sbGet('expedicao_midias','criado_em=gte.'+desde+'&limit=6000','criado_em.desc','venda_id,tipo,nome,criado_em,criado_por,drive_file_id'),
       sbRpc('expedicao_config',{}).catch(()=>({})),
     ]);
     _exp.lista=l||[]; _exp.midias=m||[]; _exp.cfg=c||{}; _exp.carregado=true;
@@ -5889,16 +5889,18 @@ function desenharExpedicao(){
   const preparar=todas.filter(v=>!expDe(v.id)).filter(filtra);
   const naRua=todas.filter(v=>expDe(v.id)?.status==='saiu').filter(filtra);
   const feitos=todas.filter(v=>{const e=expDe(v.id);return e&&(diaBR(e.criado_em)===hoje||diaBR(e.entregue_em)===hoje||diaBR(e.saiu_em)===hoje);}).filter(filtra);
-  const abas=[['preparar',`📦 Para preparar (${preparar.length})`],['rua',`🛵 Na rua (${naRua.length})`],['feitos',`✓ Feitos hoje (${feitos.length})`]];
-  const lista={preparar,rua:naRua,feitos}[_exp.aba];
+  const abas=[['preparar',`📦 Para preparar (${preparar.length})`],['rua',`🛵 Na rua (${naRua.length})`],['feitos',`✓ Feitos hoje (${feitos.length})`],['hist','🗂 Histórico']];
+  const lista={preparar,rua:naRua,feitos}[_exp.aba]||[];
   const semDrive=!_exp.cfg?.drive_script_url;
-  el.innerHTML=`
+  const topo=`
   ${semDrive?`<div class="card" style="margin-bottom:10px;border-color:var(--amber)"><strong style="color:var(--amber)">${icon('alert')} Google Drive ainda não conectado</strong><div class="text-xs text-dim" style="margin-top:4px">As fotos só podem ser guardadas depois que o administrador conectar o Drive (Envios → Mensagens → Google Drive).</div></div>`:''}
   <div class="flex" style="gap:6px;flex-wrap:wrap;margin-bottom:10px">
     ${abas.map(([id,lb])=>`<button class="btn ${_exp.aba===id?'primary':''}" onclick="_exp.aba='${id}';desenharExpedicao()">${lb}</button>`).join('')}
   </div>
   <input class="form-control" id="exp-busca" placeholder="Buscar cliente, venda ou produto..." value="${escV(_exp.busca)}" style="margin-bottom:10px"
-    oninput="_exp.busca=this.value;clearTimeout(_exp._t);_exp._t=setTimeout(()=>{desenharExpedicao();const i=document.getElementById('exp-busca');if(i){i.focus();i.setSelectionRange(i.value.length,i.value.length);}},300)">
+    oninput="_exp.busca=this.value;clearTimeout(_exp._t);_exp._t=setTimeout(()=>{desenharExpedicao();const i=document.getElementById('exp-busca');if(i){i.focus();i.setSelectionRange(i.value.length,i.value.length);}},300)">`;
+  if(_exp.aba==='hist'){ el.innerHTML=topo+historicoExpedicao(filtra); return; }
+  el.innerHTML=`${topo}
   <div class="text-xs text-dim" style="margin-bottom:8px">${_exp.aba==='preparar'?`Vendas online com entrega em Palmas ou envio, dos últimos ${EXP_DIAS} dias, que ainda não têm fotos. Toque para registrar.`:_exp.aba==='rua'?'Entregas em Palmas que já saíram da loja. Toque em "Entregue" quando chegar ao cliente.':'Registrado hoje.'}</div>
   <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(${window.innerWidth<700?'260px':'360px'},1fr));gap:8px">
     ${lista.map(v=>{ const e=expDe(v.id), md=midiasDe(v.id), fotos=md.filter(x=>x.tipo==='foto').length, vids=md.filter(x=>x.tipo==='video').length;
@@ -5913,6 +5915,49 @@ function desenharExpedicao(){
         </div>
         ${_exp.aba==='rua'?`<button class="btn primary" style="margin-top:8px;width:100%" onclick="event.stopPropagation();marcarExpedicao('${escV(v.id)}','entregue')">${icon('check')} Entregue</button>`:''}
       </div>`; }).join('')||`<div class="card" style="text-align:center;color:var(--text3)">${_exp.aba==='preparar'?'Nada para preparar 🎉':'Nada aqui.'}</div>`}
+  </div>`;
+}
+// ---------- histórico: quais pedidos têm fotos/vídeo ----------
+function historicoExpedicao(filtra){
+  const per=_exp.hPer, agora=new Date();
+  let ini;
+  if(per==='mes') ini=new Date(agora.getFullYear(),agora.getMonth(),1).getTime();
+  else ini=Date.now()-Number(per)*86400000;
+  const comExp=new Set(_exp.lista.map(x=>x.venda_id));
+  const base=(db.vendas||[]).filter(v=>v.data&&new Date(v.data).getTime()>=ini&&!/cancel/i.test(v.status||'')&&(v.entrega==='entrega_palmas'||v.entrega==='envio'||comExp.has(v.id)))
+    .sort((a,b)=>new Date(b.data)-new Date(a.data));
+  const info=v=>{ const md=midiasDe(v.id); return {e:expDe(v.id),md,fotos:md.filter(x=>x.tipo==='foto').length,vids:md.filter(x=>x.tipo==='video').length}; };
+  const linhas=base.map(v=>({v,...info(v)}));
+  const com=linhas.filter(x=>x.md.length), sem=linhas.filter(x=>!x.md.length), cVid=linhas.filter(x=>x.vids);
+  const fil={todos:linhas,sem,com,video:cVid}[_exp.hFiltro]||linhas;
+  const mostrar=fil.filter(x=>filtra(x.v));
+  const pct=linhas.length?Math.round(com.length*100/linhas.length):0;
+  const chip=(id,lb)=>`<button class="btn ${_exp.hFiltro===id?'primary':''}" style="padding:6px 10px;font-size:12px" onclick="_exp.hFiltro='${id}';desenharExpedicao()">${lb}</button>`;
+  const perB=(id,lb)=>`<button class="btn ${per===id?'primary':''}" style="padding:6px 10px;font-size:12px" onclick="_exp.hPer='${id}';desenharExpedicao()">${lb}</button>`;
+  const st={preparado:'📦 Preparado',saiu:'🛵 Saiu p/ entrega',entregue:'✅ Entregue'};
+  const quando=d=>d?new Date(d).toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):'';
+  const caixa=(n,lb,cor)=>`<div class="card" style="margin:0;padding:8px 4px;text-align:center"><div style="font-size:20px;font-weight:700;color:${cor}">${n}</div><div class="text-xs text-dim" style="font-size:10.5px;line-height:1.25">${lb}</div></div>`;
+  return `
+  <div class="flex" style="gap:6px;flex-wrap:wrap;margin-bottom:10px;align-items:center"><span class="text-xs text-dim">Período:</span>${perB('7','7 dias')}${perB('30','30 dias')}${perB('mes','Este mês')}${perB('90','90 dias')}</div>
+  <div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin-bottom:10px">
+    ${caixa(linhas.length,'envios e entregas','var(--text)')}${caixa(com.length,'com fotos ('+pct+'%)','var(--green)')}${caixa(sem.length,'sem fotos',sem.length?'var(--red)':'var(--text3)')}${caixa(cVid.length,'com vídeo','var(--text2)')}
+  </div>
+  <div class="flex" style="gap:6px;flex-wrap:wrap;margin-bottom:10px">${chip('todos','Todos ('+linhas.length+')')}${chip('sem','⚠️ Sem fotos ('+sem.length+')')}${chip('com','📷 Com fotos ('+com.length+')')}${chip('video','🎥 Com vídeo ('+cVid.length+')')}</div>
+  <div class="text-xs text-dim" style="margin-bottom:8px">Vendas com entrega em Palmas ou envio. Toque num pedido para ver ou acrescentar fotos.</div>
+  <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(${window.innerWidth<700?'260px':'360px'},1fr));gap:8px">
+  ${mostrar.map(({v,e,md,fotos,vids})=>{ const ult=md[0]; const link=e?.drive_pasta_link;
+    return `<div class="card" style="padding:12px;margin:0;cursor:pointer;${md.length?'':'border-color:var(--red)'}" onclick="abrirCaptura('${escV(v.id)}')">
+      <div class="flex" style="justify-content:space-between;gap:8px;align-items:flex-start">
+        <div style="min-width:0"><strong>${escV(nomeBonito(v.clienteNome||'Sem cliente'))}</strong> <span class="text-xs text-dim">· ${escV(v.id)}</span>
+          <div style="font-size:12px;color:var(--text2)">${escV(itensTxt(v))}</div>
+          <div class="text-xs text-dim">${v.entrega==='entrega_palmas'?'🛵 Entrega em Palmas':'📦 Envio'} · venda ${escV(fmtDiaE(diaBR(v.data)))}${e?' · '+(st[e.status]||escV(e.status)):''}</div>
+          ${md.length?`<div class="text-xs" style="color:var(--green);margin-top:3px">✓ ${fotos} foto(s)${vids?' + '+vids+' vídeo(s)':''} · ${escV(e?.criado_por||ult?.criado_por||'')} ${ult?'· '+quando(ult.criado_em):''}</div>`:`<div class="text-xs" style="color:var(--red);margin-top:3px">⚠️ Sem fotos registradas</div>`}
+          ${e?.obs?`<div class="text-xs text-dim" style="margin-top:2px">Obs.: ${escV(e.obs)}</div>`:''}
+        </div>
+        <span style="font-size:22px">${md.length?(vids?'🎥':'📷'):'⚠️'}</span>
+      </div>
+      ${link?`<a class="btn" style="margin-top:8px;width:100%;justify-content:center" href="${escV(link)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">📂 Abrir no Drive</a>`:''}
+    </div>`; }).join('')||`<div class="card" style="text-align:center;color:var(--text3)">Nada neste período.</div>`}
   </div>`;
 }
 // ---------- tela de captura ----------
