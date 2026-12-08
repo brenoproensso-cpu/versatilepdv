@@ -1,4 +1,4 @@
-// Módulo Envios — importa e atualiza os envios de Envioecom, Melhor Envio e SuperFrete.
+// Módulo Envios — importa e atualiza os envios de Envioecom, Melhor Envio, SuperFrete e Nuvem Envio (pedidos do site).
 // Só LÊ das plataformas (nunca compra, cancela ou altera etiquetas) e grava nas tabelas envios/envio_eventos.
 // Acesso: ?k=<chave interna> (rotina automática) ou login de administrador do PDV.
 import { createClient } from "npm:@supabase/supabase-js@2";
@@ -263,6 +263,96 @@ async function superFrete(jaConhecidos: Map<string, ConhecidoSF>, semFone: Set<s
   return saida;
 }
 
+// ---------------- Nuvem Envio (pedidos do site) ----------------
+// Os envios pelo Nuvem Envio (Correios PAC/SEDEX contratados pela Nuvemshop) vêm do próprio pedido do site:
+// GET /orders lista os pedidos pagos; GET /orders/{id}/fulfillment-orders traz código, status e eventos.
+const NS_BASE = "https://api.nuvemshop.com.br/2025-03/5887448";
+async function nsGet(path: string) {
+  const tk = Deno.env.get("NUVEMSHOP_TOKEN") ?? "";
+  return get(NS_BASE + path, { Authentication: `bearer ${tk}`, "User-Agent": "PDV Versatile (versatilepdv.netlify.app)" });
+}
+async function nuvemEnvio() {
+  if (!Deno.env.get("NUVEMSHOP_TOKEN")) return { erro: "sem NUVEMSHOP_TOKEN" };
+  const { data: exist } = await admin.from("envios").select("id_externo,atualizado_plataforma,finalizado,pedido_externo").eq("plataforma", "nuvem_envio");
+  const fin = new Set((exist ?? []).filter((x) => x.finalizado).map((x) => String(x.pedido_externo)));
+  const { data: cfgVistos } = await admin.from("envio_config").select("valor").eq("chave", "nuvem_envio_vistos").maybeSingle();
+  // pedidos que não são Nuvem Envio (retirada, motoboy, J&T, Jadlog): não consulta de novo enquanto não mudarem
+  let vistos: Record<string, string> = {};
+  try { vistos = JSON.parse(cfgVistos?.valor ?? "{}"); } catch { vistos = {}; }
+  const desdeIso = desde().toISOString();
+  const pedidos: any[] = [];
+  for (let page = 1; page <= 8; page++) {
+    const r = await nsGet(`/orders?payment_status=paid&created_at_min=${encodeURIComponent(desdeIso)}&per_page=50&page=${page}`);
+    if (!Array.isArray(r) || !r.length) break;
+    pedidos.push(...r);
+    if (r.length < 50) break;
+  }
+  const saida: { envio: Envio; eventos: Evento[] | null }[] = [];
+  const novosVistos: Record<string, string> = {};
+  let consultas = 0;
+  for (const o of pedidos) {
+    const num = String(o.number), upd = String(o.updated_at ?? "");
+    if (fin.has(num)) continue;
+    if (vistos[num] && vistos[num] === upd) { novosVistos[num] = upd; continue; }
+    if (consultas >= 80) break; // o resto fica para a próxima leitura (limite de tempo)
+    consultas++;
+    const fos = await nsGet(`/orders/${o.id}/fulfillment-orders`);
+    let achou = false;
+    for (const f of (Array.isArray(fos) ? fos : [])) {
+      const sh = f?.shipping ?? {};
+      if (sh.type !== "ship" || !String(sh?.option?.code ?? "").startsWith("ne-")) continue;
+      achou = true;
+      const evs: any[] = Array.isArray(f.tracking_events) ? f.tracking_events : [];
+      const eventos: Evento[] = evs.map((e) => ({
+        status_normalizado: e.status === "delivered" ? "entregue" : e.status === "dispatched" ? "postado" : normalizarTexto(String(e.description ?? "")),
+        descricao: String(e.description ?? e.status ?? "").slice(0, 300),
+        local: null,
+        data_evento: dt(e.happened_at) ?? dt(e.created_at) ?? new Date().toISOString(),
+      })).filter((e) => e.descricao);
+      const stF = String(f.status ?? "").toUpperCase();
+      const ultimo = [...eventos].sort((a, b) => a.data_evento.localeCompare(b.data_evento)).at(-1);
+      let st: Status;
+      if (stF === "DELIVERED") st = "entregue";
+      else if (stF === "CANCELLED" || stF === "CANCELED") st = "cancelado";
+      else if (stF === "DISPATCHED" || eventos.length) st = ultimo?.status_normalizado && ultimo.status_normalizado !== "postado" ? ultimo.status_normalizado : "em_transito";
+      else st = "etiqueta_gerada";
+      const prev = [...evs].reverse().find((e) => e.estimated_delivery_at)?.estimated_delivery_at ?? sh.max_delivery_date;
+      const prazo = prev ? new Date(new Date(prev).getTime() - 3 * 3600e3).toISOString().slice(0, 10) : null;
+      const cod = f?.tracking_info?.code ?? null;
+      const servico = /sedex/i.test(sh.option.code) ? "Correios SEDEX" : "Correios PAC";
+      const entregaEm = ondeFicou(eventos, "entregue") ?? (stF === "DELIVERED" ? dt(f.fulfilled_at) : null);
+      saida.push({
+        envio: {
+          plataforma: "nuvem_envio", id_externo: String(f.id), codigo_rastreio: cod,
+          transportadora: "Correios", servico,
+          status_atual: st, status_plataforma: stF || null,
+          nome: o?.customer?.name ?? o?.shipping_address?.name ?? null,
+          telefone: o?.customer?.phone ?? o?.shipping_address?.phone ?? o?.contact_phone ?? null,
+          cidade: f?.destination?.city ?? o?.shipping_address?.city ?? null,
+          uf: f?.destination?.province?.code ?? null,
+          pedido_externo: num, origem_venda: "site",
+          produtos: (o.products ?? []).map((p: any) => `${p.name}${p?.variant_values?.[0] ? " nº" + p.variant_values[0] : ""}`).join(" + ").slice(0, 300) || null,
+          valor_frete: sh?.consumer_cost?.value != null ? Number(sh.consumer_cost.value) : null,
+          prazo_prometido: prazo,
+          atrasado: !FINAIS.includes(st) && !!prazo && hojeBR() > prazo,
+          finalizado: FINAIS.includes(st),
+          data_criacao: dt(o.created_at),
+          data_postagem: eventos.filter((e) => e.status_normalizado === "postado").map((e) => e.data_evento).sort()[0] ?? null,
+          data_saiu_entrega: ondeFicou(eventos, "saiu_para_entrega"),
+          data_entrega: entregaEm,
+          atualizado_plataforma: String(f.updated_at ?? ""),
+          ultimo_evento: ultimo?.descricao ?? (st === "etiqueta_gerada" ? "Aguardando postagem" : null),
+          ultimo_evento_em: ultimo?.data_evento ?? dt(f.updated_at),
+        },
+        eventos: eventos.length ? eventos : null,
+      });
+    }
+    if (!achou) novosVistos[num] = upd;
+  }
+  await admin.from("envio_config").upsert({ chave: "nuvem_envio_vistos", valor: JSON.stringify(novosVistos), atualizado_em: new Date().toISOString() }, { onConflict: "chave" });
+  return saida;
+}
+
 // ---------------- gravação ----------------
 // Só grava o que mudou: compara um resumo (hash) do que veio da plataforma com o da última leitura.
 // Isso poupa o disco do Supabase (plano grátis tem limite de leitura/escrita).
@@ -322,6 +412,7 @@ async function sincronizar() {
     ["envioecom", async () => envioecom(await conhecidos("envioecom"))],
     ["melhor_envio", async () => melhorEnvio()],
     ["superfrete", async () => superFrete(await conhecidosSF(), await semTelefone("superfrete"))],
+    ["nuvem_envio", async () => nuvemEnvio()],
   ] as const) {
     try {
       const itens = await fn();
