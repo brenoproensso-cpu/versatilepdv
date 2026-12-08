@@ -856,7 +856,7 @@ async function sbRpc(fn,args){
 // Número da venda, baixa de estoque e gravação acontecem numa única transação no banco:
 // ou grava tudo, ou nada (sem estoque baixado de venda que falhou).
 function vendaParaRow(obj){
-  return {data:obj.data,cliente_id:obj.clienteId||null,cliente_nome:obj.clienteNome||'',pgto:obj.pgto,recebido:obj.recebido,troco:obj.troco,modalidade:obj.modalidade,itens:obj.itens,subtotal:obj.subtotal,desconto:obj.desconto,total:obj.total,vendedor_nome:obj.vendedor,vendedor_id:obj.vendedorId||null,bandeira:obj.bandeira||null,parcelas:obj.parcelas||1,taxa_maquininha:obj.taxaMaquininha||0,valor_liquido:obj.valorLiquido,desconto_maquininha:obj.descontoMaquininha||0,veio_trafego:obj.veioTrafego||false,trafego_uf:obj.trafegoUf||null,pagamentos:obj.pagamentos||null};
+  return {data:obj.data,cliente_id:obj.clienteId||null,cliente_nome:obj.clienteNome||'',pgto:obj.pgto,recebido:obj.recebido,troco:obj.troco,modalidade:obj.modalidade,itens:obj.itens,subtotal:obj.subtotal,desconto:obj.desconto,total:obj.total,vendedor_nome:obj.vendedor,vendedor_id:obj.vendedorId||null,bandeira:obj.bandeira||null,parcelas:obj.parcelas||1,taxa_maquininha:obj.taxaMaquininha||0,valor_liquido:obj.valorLiquido,desconto_maquininha:obj.descontoMaquininha||0,veio_trafego:obj.veioTrafego||false,trafego_uf:obj.trafegoUf||null,pagamentos:obj.pagamentos||null,entrega:obj.entrega||null};
 }
 async function registrarVenda(obj,baixarEstoque){
   const row={...vendaParaRow(obj),baixar_estoque:baixarEstoque};
@@ -1228,7 +1228,7 @@ function rtHandle(table,payload){
     else if(ev==='UPDATE'){const i=db.produtos.findIndex(x=>x.id===p.id);if(i>=0)db.produtos[i]=p;}
     else if(ev==='DELETE'){db.produtos=db.produtos.filter(x=>x.id!==(old.id||row.id));}
   }else if(table==='vendas'){
-    const v={id:row.id,data:row.data,clienteId:row.cliente_id,clienteNome:row.cliente_nome||'',pgto:row.pgto,recebido:parseFloat(row.recebido||0),troco:parseFloat(row.troco||0),modalidade:row.modalidade||'Presencial',itens:row.itens||[],subtotal:parseFloat(row.subtotal||0),desconto:parseFloat(row.desconto||0),total:parseFloat(row.total||0),vendedor:row.vendedor_nome,vendedorId:row.vendedor_id,bandeira:row.bandeira||null,parcelas:row.parcelas||1,taxaMaquininha:(row.taxa_maquininha!=null?parseFloat(row.taxa_maquininha):null),valorLiquido:(row.valor_liquido!=null?parseFloat(row.valor_liquido):null),descontoMaquininha:(row.desconto_maquininha!=null?parseFloat(row.desconto_maquininha):null),veioTrafego:!!row.veio_trafego,trafegoUf:row.trafego_uf||null,pagamentos:row.pagamentos||null};
+    const v={id:row.id,data:row.data,clienteId:row.cliente_id,clienteNome:row.cliente_nome||'',pgto:row.pgto,recebido:parseFloat(row.recebido||0),troco:parseFloat(row.troco||0),modalidade:row.modalidade||'Presencial',itens:row.itens||[],subtotal:parseFloat(row.subtotal||0),desconto:parseFloat(row.desconto||0),total:parseFloat(row.total||0),vendedor:row.vendedor_nome,vendedorId:row.vendedor_id,bandeira:row.bandeira||null,parcelas:row.parcelas||1,taxaMaquininha:(row.taxa_maquininha!=null?parseFloat(row.taxa_maquininha):null),valorLiquido:(row.valor_liquido!=null?parseFloat(row.valor_liquido):null),descontoMaquininha:(row.desconto_maquininha!=null?parseFloat(row.desconto_maquininha):null),veioTrafego:!!row.veio_trafego,trafegoUf:row.trafego_uf||null,pagamentos:row.pagamentos||null,entrega:row.entrega||null};
     if(ev==='INSERT'){if(!db.vendas.find(x=>x.id===v.id))db.vendas.unshift(v);}
     else if(ev==='UPDATE'){const i=db.vendas.findIndex(x=>x.id===v.id);if(i>=0)db.vendas[i]=v;}
     else if(ev==='DELETE'){db.vendas=db.vendas.filter(x=>x.id!==(old.id||row.id));}
@@ -2087,11 +2087,13 @@ function pgVenda(){
           <input class="form-control" id="vs" placeholder="Buscar produto ou número..." oninput="debounceSearch(this.value)"
             style="font-size:14px;height:40px;padding-left:36px" autofocus>
         </div>
-        <select class="form-control" id="v-modal" style="width:150px;height:40px;font-size:13px">
+        <select class="form-control" id="v-modal" style="width:150px;height:40px;font-size:13px" onchange="atualizarEntregaBox()">
           <option value="Presencial">Presencial</option>
           <option value="Online">Online</option>
         </select>
       </div>
+      <!-- COMO O CLIENTE VAI RECEBER (só venda Online) -->
+      <div id="v-entrega-box" style="display:none;padding:8px 16px;background:var(--bg2);border-bottom:1px solid var(--border)"></div>
 
       <!-- GRID DE PRODUTOS -->
       <div style="flex:1;overflow-y:auto;padding:12px 16px">
@@ -2263,10 +2265,24 @@ function pgVenda(){
   </div>`;
 
   // Inicializar
+  _vendaEntrega=null;
   onPgChange();
   renderPCards();
   setupScrollCue('vscroll','vscroll-cue');
   if(_vendaEditando) preencherFormEdicao();
+  atualizarEntregaBox();
+}
+// Venda Online: como o cliente vai receber (obrigatório). Presencial: o cliente já leva, não pergunta.
+let _vendaEntrega=null;
+const ENTREGA_OPC=[['retirada','🏪 Retirada na loja'],['entrega_palmas','🛵 Entrega em Palmas'],['envio','📦 Envio (transportadora)']];
+const ENTREGA_ROTULO={retirada:'Retirada na loja',entrega_palmas:'Entrega em Palmas',envio:'Envio (transportadora)'};
+function atualizarEntregaBox(){
+  const box=document.getElementById('v-entrega-box'); if(!box) return;
+  const online=document.getElementById('v-modal')?.value==='Online';
+  box.style.display=online?'block':'none';
+  if(!online){ box.innerHTML=''; return; }
+  box.innerHTML=`<div style="font-size:12px;font-weight:600;color:var(--text2);margin-bottom:6px">Como o cliente vai receber? <span style="color:var(--red)">*</span></div>
+    <div class="flex" style="gap:6px;flex-wrap:wrap">${ENTREGA_OPC.map(([k,l])=>`<button type="button" class="btn ${_vendaEntrega===k?'primary':''}" style="height:36px" onclick="_vendaEntrega='${k}';atualizarEntregaBox()">${l}</button>`).join('')}</div>`;
 }
 
 // ============================================================
@@ -2301,6 +2317,7 @@ function qtdOrigEdicao(pid,tam){
 function preencherFormEdicao(){
   const v=_vendaEditando;
   setSel('v-modal',v.modalidade||'Presencial');
+  _vendaEntrega=v.entrega||null;
   const split=v.pgto==='Misto'&&Array.isArray(v.pagamentos)&&v.pagamentos.length>=2;
   const p1=split?v.pagamentos[0]:{forma:v.pgto,bandeira:v.bandeira,parcelas:v.parcelas};
   setSel('vpgto',p1.forma,true);
@@ -2682,6 +2699,7 @@ function onPgChange(){
   if(modalSel){
     if(v==='Nuvem Pago'){ modalSel.value='Online'; modalSel.disabled=true; }
     else{ modalSel.disabled=false; }
+    atualizarEntregaBox();
   }
   // Mostrar campo de bandeira/parcelas
   renderPgtoExtra(v);
@@ -2818,6 +2836,11 @@ async function finalizarVenda(){
   const tot=Math.max(0,sub-desc);
   const pgto=document.getElementById('vpgto')?.value||'Dinheiro';
   const modal=document.getElementById('v-modal')?.value||'Presencial';
+  if(modal==='Online'&&!_vendaEntrega){
+    notify('Escolha como o cliente vai receber: retirada na loja, entrega em Palmas ou envio.','warn',5000);
+    document.getElementById('v-entrega-box')?.scrollIntoView({behavior:'smooth',block:'center'});
+    return;
+  }
   const veioTrafego=document.getElementById('v-trafego')?.checked||false;
   const trafegoUf=veioTrafego?(document.getElementById('v-trafego-uf')?.value||null):null;
   if(veioTrafego&&!trafegoUf){
@@ -2894,6 +2917,7 @@ async function finalizarVenda(){
     clienteId:vendaCliId||null,clienteNome:vendaCliNome||'',
     pgto:pgtoLabel,recebido,troco,
     modalidade:modal,
+    entrega:modal==='Online'?_vendaEntrega:null,
     veioTrafego,trafegoUf,
     pagamentos,
     bandeira:split?(split.band1||null):(band||null),
@@ -4138,7 +4162,7 @@ async function _fetchAndApplyData(){
   if(us.length) db.usuarios=(us).map(r=>({id:r.id,nome:r.nome,username:r.username,role:r.role,ativo:r.ativo,criado:r.criado,permissoes:r.permissoes||null}));
   if(pr.length) db.produtos=(pr).map(r=>({id:r.id,cod:r.cod,nome:r.nome,marca:r.marca,cor:r.cor,custo:parseFloat(r.custo||0),preco:parseFloat(r.preco||0),min:r.min||2,obs:r.obs,grade:r.grade||[],qtd:r.qtd||0,tam:r.tam,foto:r.foto||null,precoPix:(r.preco_pix!=null?parseFloat(r.preco_pix):null),precoDebito:(r.preco_debito!=null?parseFloat(r.preco_debito):null),precoMaquininha:(r.preco_maquininha!=null?parseFloat(r.preco_maquininha):null),precoLink:(r.preco_link!=null?parseFloat(r.preco_link):null),precoNormal:(r.preco_normal!=null?parseFloat(r.preco_normal):null)}));
   if(cl.length) db.clientes=(cl).map(r=>({id:r.id,nome:r.nome,cpf:r.cpf,nasc:r.nasc,whatsapp:r.whatsapp,email:r.email,end:r.endereco,obs:r.obs,criado:r.criado}));
-  if(vn.length) db.vendas=(vn).map(r=>({id:r.id,data:r.data,clienteId:r.cliente_id,clienteNome:r.cliente_nome||'',pgto:r.pgto,recebido:parseFloat(r.recebido||0),troco:parseFloat(r.troco||0),modalidade:r.modalidade||'Presencial',itens:r.itens||[],subtotal:parseFloat(r.subtotal||0),desconto:parseFloat(r.desconto||0),total:parseFloat(r.total||0),vendedor:r.vendedor_nome,vendedorId:r.vendedor_id,bandeira:r.bandeira||null,parcelas:r.parcelas||1,taxaMaquininha:(r.taxa_maquininha!=null?parseFloat(r.taxa_maquininha):null),valorLiquido:(r.valor_liquido!=null?parseFloat(r.valor_liquido):null),descontoMaquininha:(r.desconto_maquininha!=null?parseFloat(r.desconto_maquininha):null),veioTrafego:!!r.veio_trafego,trafegoUf:r.trafego_uf||null,pagamentos:r.pagamentos||null})).sort((a,b)=>{const na=parseInt((a.id||'').replace(/\D/g,''))||0,nb=parseInt((b.id||'').replace(/\D/g,''))||0;return nb-na;});
+  if(vn.length) db.vendas=(vn).map(r=>({id:r.id,data:r.data,clienteId:r.cliente_id,clienteNome:r.cliente_nome||'',pgto:r.pgto,recebido:parseFloat(r.recebido||0),troco:parseFloat(r.troco||0),modalidade:r.modalidade||'Presencial',itens:r.itens||[],subtotal:parseFloat(r.subtotal||0),desconto:parseFloat(r.desconto||0),total:parseFloat(r.total||0),vendedor:r.vendedor_nome,vendedorId:r.vendedor_id,bandeira:r.bandeira||null,parcelas:r.parcelas||1,taxaMaquininha:(r.taxa_maquininha!=null?parseFloat(r.taxa_maquininha):null),valorLiquido:(r.valor_liquido!=null?parseFloat(r.valor_liquido):null),descontoMaquininha:(r.desconto_maquininha!=null?parseFloat(r.desconto_maquininha):null),veioTrafego:!!r.veio_trafego,trafegoUf:r.trafego_uf||null,pagamentos:r.pagamentos||null,entrega:r.entrega||null})).sort((a,b)=>{const na=parseInt((a.id||'').replace(/\D/g,''))||0,nb=parseInt((b.id||'').replace(/\D/g,''))||0;return nb-na;});
   if(mv.length) db.movimentos=(mv).map(r=>({id:r.id,tipo:r.tipo,desc:r.descricao,val:parseFloat(r.val||0),data:r.data,vendaId:r.venda_id,categoria:r.categoria||null})).sort((a,b)=>b.data>a.data?1:-1);
   if(cx.length) db.caixas=(cx).map(r=>({id:r.id,data:r.data,hora:r.hora,vendedorId:r.vendedor_id,vendedorNome:r.vendedor_nome,total:parseFloat(r.total||0),qtdVendas:r.qtd_vendas||0,obs:r.obs})).sort((a,b)=>b.data>a.data?1:-1);
   if(tn.length){
@@ -5152,7 +5176,7 @@ let _env={lista:[],av:{},modelos:[],cfg:{},aba:'fila',carregado:false,ocupado:fa
 const ENV_ST={etiqueta_gerada:'Etiqueta gerada',postado:'Postado',em_transito:'Em trânsito',saiu_para_entrega:'Saiu para entrega',
   tentativa_falha:'Tentativa de entrega falhou',aguardando_retirada:'Aguardando retirada',entregue:'Entregue',devolvido:'Devolvido',cancelado:'Cancelado',problema:'Problema'};
 const ENV_COR={etiqueta_gerada:'',postado:'blue',em_transito:'blue',saiu_para_entrega:'amber',tentativa_falha:'red',aguardando_retirada:'amber',entregue:'green',devolvido:'red',cancelado:'',problema:'red'};
-const ENV_PLAT={envioecom:'Envioecom',melhor_envio:'Melhor Envio',superfrete:'SuperFrete',manual:'Cadastro manual'};
+const ENV_PLAT={envioecom:'Envioecom',melhor_envio:'Melhor Envio',superfrete:'SuperFrete',nuvem_envio:'Nuvem Envio (site)',manual:'Cadastro manual'};
 // janelas da fila (dias depois da entrega): começa em "de" e some depois de "ate"
 const ENV_JANELA={entregue:{de:1,ate:3},pos_entrega:{de:2,ate:5},troca:{de:5,ate:9},recompra:{de:30,ate:40}};
 const ENV_GRUPOS=[
