@@ -285,12 +285,15 @@ async function enviarEstoque(nuvemId: string, mudar: Mudanca[]) {
   return "variante";
 }
 // simular=true: só calcula e devolve as diferenças (não grava nada em lugar nenhum)
-async function estoqueSincronizar(simular: boolean, opts: { offset?: number; limite?: number } = {}) {
+async function estoqueSincronizar(simular: boolean, opts: { offset?: number; limite?: number; produtoId?: string } = {}) {
   const cfg = await interno();
-  if (!simular && cfg.estoque_sync_ativo !== "true") return { ok: true, ignorado: "sincronização de estoque desligada" };
+  // produtoId: envio manual de UM produto (teste/botão "enviar agora"), vale mesmo com a sincronização desligada
+  if (!simular && !opts.produtoId && cfg.estoque_sync_ativo !== "true") return { ok: true, ignorado: "sincronização de estoque desligada" };
   const limite = Math.min(Math.max(opts.limite ?? 20, 1), 40);
   let ids: string[];
-  if (simular) {
+  if (opts.produtoId) {
+    ids = [opts.produtoId];
+  } else if (simular) {
     const { data } = await admin.from("catalogo_nuvem").select("produto_id").not("produto_id", "is", null).order("nome_nuvem")
       .range(opts.offset ?? 0, (opts.offset ?? 0) + limite - 1);
     ids = (data ?? []).map((x) => x.produto_id as string);
@@ -444,7 +447,7 @@ Deno.serve(async (req) => {
       case "carrinhos_ler": return json(await lerCarrinhos());
       case "carrinhos_sincronizar": return json(await sincronizarCarrinhos(true));
       case "estoque_simular": return json(await estoqueSincronizar(true, { offset: Number(body.offset) || 0, limite: Number(body.limite) || 20 }));
-      case "estoque_sincronizar": return json(await estoqueSincronizar(false, { limite: Number(body.limite) || 20 }));
+      case "estoque_sincronizar": return json(await estoqueSincronizar(false, { limite: Number(body.limite) || 20, produtoId: body.produto_id ? String(body.produto_id) : undefined }));
       case "catalogo_atualizar": return json(await catalogoAtualizar());
       case "sondar": return json(await sondar(String(body.order_id ?? ""), String(body.product_id ?? "")));
       case "testar": {
