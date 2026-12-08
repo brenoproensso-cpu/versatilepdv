@@ -22,7 +22,7 @@ async function usuarioDoPdv(req: Request): Promise<string | null> {
   const auth = req.headers.get("Authorization") ?? "";
   if (!auth.startsWith("Bearer ")) return null;
   const u = createClient(SB_URL, SB_ANON, { global: { headers: { Authorization: auth } }, auth: { persistSession: false } });
-  const { data: ok } = await u.rpc("fn_usuario_ativo");
+  const { data: ok } = await u.rpc("fn_pode_expedicao");
   if (ok !== true) return null;
   const { data: nome } = await u.rpc("fn_meu_nome");
   return (nome as string) || "PDV";
@@ -61,7 +61,7 @@ Deno.serve(async (req) => {
 
     // ---- daqui para baixo: só quem está logado no PDV ----
     const quem = await usuarioDoPdv(req);
-    if (!quem) return json({ erro: "Faça login no PDV." }, 401);
+    if (!quem) return json({ erro: "Sem permissão para a Expedição (ou faça login no PDV)." }, 401);
 
     if (body?.acao === "ticket") {
       const vendaId = String(body.venda_id ?? "");

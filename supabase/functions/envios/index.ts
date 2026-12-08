@@ -60,9 +60,10 @@ function normalizarTexto(t: string): Status {
   if (/saiu para entrega|em rota de entrega|out for delivery/.test(s)) return "saiu_para_entrega";
   if (/devolvid|devolu[cç][aã]o|retornando ao remetente|return/.test(s)) return "devolvido";
   if (/cancelad|cancel/.test(s)) return "cancelado";
-  if (/entregue|delivered/.test(s)) return "entregue";
+  // "não entregue" precisa vir antes de "entregue" (senão "Objeto não entregue" vira entregue)
+  if (/tentativa|ausente|n[aã]o entregue|not delivered|undelivered|endere[cç]o (incorreto|insuficiente)|recusad|n[aã]o localizado/.test(s)) return "tentativa_falha";
   if (/aguardando retirada|dispon[ií]vel para retirada|retirar na|ponto de retirada/.test(s)) return "aguardando_retirada";
-  if (/tentativa|ausente|n[aã]o entregue|endere[cç]o (incorreto|insuficiente)|recusad|n[aã]o localizado/.test(s)) return "tentativa_falha";
+  if (/entregue|delivered/.test(s)) return "entregue";
   if (/extravi|avaria|roubad|sinistro|problema|bloquead|fiscaliza/.test(s)) return "problema";
   if (/aguardando pagamento|pronto para envio|etiqueta|pendente|aguardando postagem|n[aã]o postado/.test(s)) return "etiqueta_gerada";
   if (/coletad|postad|recebido pela transportadora/.test(s)) return "postado";
@@ -364,7 +365,7 @@ async function gravar(itens: { envio: Envio; eventos: Evento[] | null }[]) {
   let novos = 0, atualizados = 0, iguais = 0, eventosNovos = 0;
   if (!itens.length) return { novos, atualizados, iguais, eventosNovos };
   const plat = itens[0].envio.plataforma;
-  const { data: exist } = await admin.from("envios").select("id,id_externo,hash_leitura").eq("plataforma", plat);
+  const { data: exist } = await admin.from("envios").select("id,id_externo,hash_leitura,ajuste_status,ajuste_em").eq("plataforma", plat);
   const mapa = new Map((exist ?? []).map((x) => [x.id_externo as string, x]));
   for (const { envio, eventos } of itens) {
     // não apaga dados que já existem quando a leitura desta vez veio sem eles
@@ -372,8 +373,20 @@ async function gravar(itens: { envio: Envio; eventos: Evento[] | null }[]) {
     const h = await resumo({ limpo, ev: eventos?.map((e) => [e.data_evento, e.descricao]) ?? null });
     const antes = mapa.get(envio.id_externo);
     if (antes && antes.hash_leitura === h) { iguais++; continue; }
+    // status ajustado à mão no PDV: vale até a transportadora mandar uma novidade DEPOIS do ajuste
+    let ajuste: Record<string, unknown> = {};
+    if (antes?.ajuste_status && antes?.ajuste_em) {
+      const novidade = eventos?.some((e) => new Date(e.data_evento).getTime() > new Date(String(antes.ajuste_em)).getTime()) ?? false;
+      if (novidade) ajuste = { ajuste_status: null, ajuste_em: null, ajuste_por: null };
+      else {
+        const st = antes.ajuste_status as Status;
+        ajuste = { status_atual: st, finalizado: FINAIS.includes(st), atrasado: FINAIS.includes(st) ? false : limpo.atrasado };
+        if (st !== "entregue") ajuste.data_entrega = null; else delete limpo.data_entrega;
+        delete limpo.ultimo_evento; delete limpo.ultimo_evento_em;
+      }
+    }
     const { data: salvo, error } = await admin.from("envios")
-      .upsert({ ...limpo, hash_leitura: h, atualizado_em: new Date().toISOString() }, { onConflict: "plataforma,id_externo" })
+      .upsert({ ...limpo, ...ajuste, hash_leitura: h, atualizado_em: new Date().toISOString() }, { onConflict: "plataforma,id_externo" })
       .select("id").single();
     if (error) { console.error("envio", envio.plataforma, envio.id_externo, error.message); continue; }
     antes ? atualizados++ : novos++;

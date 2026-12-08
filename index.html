@@ -737,8 +737,8 @@ let db={usuarios:[],produtos:[],clientes:[],vendas:[],movimentos:[],caixas:[]};
 
 // Permissões padrão — admin pode alterar por usuário
 const PERM_DEFAULTS = {
-  admin:    {dashboard:1,venda:1,estoque:1,clientes:1,historico:1,caixa:1,ranking:1,vendedores:1,financeiro:1,usuarios:1,relatorios:1,auditoria:1,aniversariantes:1,configuracoes:1,trocas:1,cancelar_venda:1},
-  vendedor: {dashboard:1,venda:1,estoque:1,clientes:1,historico:1,caixa:1,ranking:0,vendedores:0,financeiro:0,usuarios:0,relatorios:0,auditoria:0,aniversariantes:1,trocas:0,cancelar_venda:0}
+  admin:    {dashboard:1,venda:1,estoque:1,clientes:1,historico:1,caixa:1,ranking:1,vendedores:1,financeiro:1,usuarios:1,relatorios:1,auditoria:1,aniversariantes:1,configuracoes:1,trocas:1,cancelar_venda:1,expedicao:1},
+  vendedor: {dashboard:1,venda:1,estoque:1,clientes:1,historico:1,caixa:1,ranking:0,vendedores:0,financeiro:0,usuarios:0,relatorios:0,auditoria:0,aniversariantes:1,trocas:0,cancelar_venda:0,expedicao:1}
 };
 function getPerms(usuario){
   if(!usuario) return {};
@@ -755,7 +755,6 @@ function podeVerFinanceiro(){
 function temPerm(page){
   if(page==='financeiro') return podeVerFinanceiro();
   if(page==='site'||page==='envios') return isAdmin();
-  if(page==='expedicao') return !!ses?.usuario;
   return !!getPerms(ses?.usuario)[page];
 }
 function ehBreno(){
@@ -1355,6 +1354,7 @@ function goTo(pg){
   if(item&&!item.roles.includes(ses.usuario.role)){notify('Acesso restrito','err');return;}
   if(pg==='financeiro'&&!podeVerFinanceiro()){notify('Acesso restrito','err');return;}
   if((pg==='site'||pg==='envios')&&!isAdmin()){notify('Acesso restrito','err');return;}
+  if(pg==='expedicao'&&!temPerm('expedicao')){notify('Acesso restrito','err');return;}
   if(pg!=='venda'&&_vendaEditando){_vendaEditando=null;cart=[];vendaCliId=null;vendaCliNome='';}
   curPage=pg;
   closeSidebar();
@@ -3914,10 +3914,10 @@ function togglePermEditor(){
       dashboard:'Painel',venda:'Nova Venda',estoque:'Estoque',
       clientes:'Clientes',historico:'Vendas (histórico)',caixa:'Fechamento Caixa',
       ranking:'Ranking',vendedores:'Comissões',financeiro:'Financeiro',
-      relatorios:'Relatórios',trocas:'Trocas',aniversariantes:'Aniversariantes',cancelar_venda:'Cancelar Vendas'
+      relatorios:'Relatórios',trocas:'Trocas',aniversariantes:'Aniversariantes',cancelar_venda:'Cancelar Vendas',expedicao:'Expedição (fotos de envio)'
     };
     const editU = editId ? db.usuarios.find(x=>x.id===editId) : null;
-    const perms = editU?.permissoes || PERM_DEFAULTS.vendedor;
+    const perms = Object.assign({}, PERM_DEFAULTS.vendedor, editU?.permissoes||{}); // item novo vem marcado como o padrão
     checks.innerHTML = Object.entries(LABELS).map(([k,lb])=>
       `<label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;padding:4px 0">
         <input type="checkbox" data-perm="${k}" ${perms[k]?'checked':''} style="width:15px;height:15px;accent-color:var(--accent)">
@@ -5547,6 +5547,7 @@ function cartaoEnvio(e){
       <div style="flex:1;min-width:0">${linhaEnvioResumo(e)}</div>
       <div style="text-align:right;flex-shrink:0"><span class="badge ${ENV_COR[e.status_atual]||''}">${escV(ENV_ST[e.status_atual]||e.status_atual)}</span>${e.atrasado&&!e.finalizado?'<div style="margin-top:4px"><span class="badge red">atrasado</span></div>':''}</div>
     </div>
+    ${e.ajuste_status?`<div class="text-xs" style="margin-top:6px;color:var(--amber)">✎ Status ajustado à mão${e.ajuste_por?' por '+escV(e.ajuste_por):''}${e.ajuste_em?' em '+fmtDiaHora(e.ajuste_em):''} · volta a seguir a transportadora quando ela mandar novidade</div>`:''}
     ${reguaAvisos(e)}
     ${e.venda_id&&_env.exp?.[e.venda_id]?(()=>{const x=_env.exp[e.venda_id];return `<div class="text-xs" style="margin-top:6px;color:var(--green)">📷 Material do envio: ${x.fotos} foto(s)${x.videos?' + '+x.videos+' vídeo(s)':''}${x.criado_por?' · '+escV(x.criado_por):''} ${x.drive_pasta_link?`<a href="${escV(x.drive_pasta_link)}" target="_blank" rel="noopener">abrir no Drive</a>`:''}</div>`;})():''}
     <div class="flex" style="gap:4px;flex-wrap:wrap;margin-top:8px">
@@ -5554,7 +5555,7 @@ function cartaoEnvio(e){
       <button class="btn xs" onclick="verEnvio(${e.id})">${aberto?'Fechar histórico':'Histórico'}</button>
       <button class="btn xs" onclick="vincularVendaEnvio(${e.id})">${e.venda_id?'Trocar venda':'Vincular venda'}</button>
       ${foneDoEnvio(e)?'':`<button class="btn xs" style="color:var(--red)" onclick="telefoneEnvio(${e.id})">+ telefone</button>`}
-      ${e.plataforma==='manual'?`<button class="btn xs" onclick="statusManualEnvio(${e.id})">Mudar status</button>`:''}
+      <button class="btn xs" onclick="statusManualEnvio(${e.id})">${icon('edit')} Ajustar status</button>
     </div>
     ${aberto?`<div style="margin-top:8px;padding:8px;background:var(--bg);border-radius:8px">${timelineEnvio(e)}</div>`:''}
   </div>`;
@@ -5802,13 +5803,31 @@ async function vincularVendaEnvio(id){
   const r=await acaoEnvio('Salvando...',()=>sbRpc('envio_vincular_venda',{p_envio_id:id,p_venda_id:v.trim()||null}));
   if(r){ e.venda_id=v.trim().toUpperCase()||null; e.vinculo=e.venda_id?'manual':null; notify(e.venda_id?'Venda vinculada.':'Vínculo removido.'); desenharEnvios(); }
 }
-async function statusManualEnvio(id){
-  const op=['postado','em_transito','saiu_para_entrega','tentativa_falha','aguardando_retirada','entregue','devolvido','cancelado','problema'];
-  const s=prompt('Novo status:\n'+op.map((o,i)=>`${i+1} - ${ENV_ST[o]}`).join('\n')+'\n\nDigite o número:');
-  if(s===null) return; const st=op[parseInt(s,10)-1]; if(!st){ notify('Opção inválida.','err'); return; }
-  const r=await acaoEnvio('Salvando...',()=>sbRpc('envio_status_manual',{p_envio_id:id,p_status:st}));
-  if(r){ delete _env.eventos[id]; await carregarEnvios(); }
+// ajustar o status de qualquer envio (ex.: a transportadora marcou errado). O ajuste vale até chegar novidade da transportadora.
+function statusManualEnvio(id){
+  const e=_env.lista.find(x=>x.id===id); if(!e) return;
+  const op=['etiqueta_gerada','postado','em_transito','saiu_para_entrega','tentativa_falha','aguardando_retirada','entregue','devolvido','cancelado','problema'];
+  document.getElementById('menvst')?.remove();
+  const bd=document.createElement('div'); bd.className='modal-backdrop'; bd.id='menvst';
+  bd.innerHTML=`<div class="modal" style="max-width:460px">
+    <div class="modal-header"><div class="modal-title">Ajustar status — ${escV(nomeDoEnvio(e)||'cliente')}</div><button class="modal-close" onclick="document.getElementById('menvst')?.remove()">×</button></div>
+    <div class="text-xs text-dim" style="margin-bottom:10px">Agora: <strong>${escV(ENV_ST[e.status_atual]||e.status_atual)}</strong>${e.ultimo_evento?' · '+escV(e.ultimo_evento):''}.<br>${e.plataforma==='manual'?'Envio cadastrado à mão.':'O ajuste vale até a transportadora mandar uma novidade; aí o PDV volta a seguir a transportadora.'}</div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px">
+      ${op.map(o=>`<button class="btn ${o===e.status_atual?'primary':''}" style="justify-content:center" onclick="salvarStatusEnvio(${id},'${o}')">${escV(ENV_ST[o])}</button>`).join('')}
+    </div>
+    ${e.ajuste_status?`<button class="btn" style="width:100%;justify-content:center;margin-top:10px" onclick="salvarStatusEnvio(${id},'automatico')">${icon('refresh')} Desfazer ajuste (voltar a seguir a transportadora)</button>`:''}
+  </div>`;
+  document.body.appendChild(bd);
 }
+async function salvarStatusEnvio(id,st){
+  const e=_env.lista.find(x=>x.id===id);
+  if(st!=='automatico'&&!confirm(`Mudar o status de ${nomeDoEnvio(e)||'cliente'} para "${ENV_ST[st]}"?`)) return;
+  document.getElementById('menvst')?.remove();
+  const r=await acaoEnvio('Salvando...',()=>sbRpc('envio_ajustar_status',{p_envio_id:id,p_status:st}));
+  if(r){ registrarAudit('ENVIO_STATUS',`${nomeDoEnvio(e)||'envio '+id}: ${st==='automatico'?'ajuste desfeito':ENV_STATUS_TXT(e?.status_atual)+' → '+ENV_ST[st]}`,{envio_id:id,de:e?.status_atual,para:st});
+    notify(st==='automatico'?'Ajuste desfeito. Na próxima leitura o status volta a vir da transportadora.':'Status ajustado.'); delete _env.eventos[id]; await carregarEnvios(); }
+}
+const ENV_STATUS_TXT=s=>ENV_ST[s]||s||'?';
 function abrirCadastroEnvio(){
   const old=document.getElementById('menvcad'); if(old) old.remove();
   const bd=document.createElement('div'); bd.className='modal-backdrop'; bd.id='menvcad';
