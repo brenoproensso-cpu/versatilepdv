@@ -66,7 +66,26 @@ async function listarPedidos(query: string, maxPaginas = 10) {
   return todos;
 }
 
+// Como a cliente vai receber, pela opção de frete escolhida no site:
+// retirada na loja (pickup) | ENTREGA MOTOBOY (frete personalizado) | transportadora (Nuvem Envio, J&T, Jadlog...)
+async function entregaDoPedido(orderId: string): Promise<string | undefined> {
+  try {
+    const r = await ns(`/orders/${encodeURIComponent(orderId)}/fulfillment-orders`);
+    if (!r.ok) return undefined;
+    const fos = await r.json();
+    const sh = Array.isArray(fos) ? fos[0]?.shipping : null;
+    if (!sh) return undefined;
+    if (sh.type === "pickup") return "retirada";
+    if (sh?.carrier?.code === "custom") return "entrega_palmas";
+    return "envio";
+  } catch { return undefined; }
+}
+
 async function processar(order: any, origem: string) {
+  if (order?.id && !order.pdv_entrega) {
+    const ent = await entregaDoPedido(String(order.id));
+    if (ent) order = { ...order, pdv_entrega: ent };
+  }
   const { data, error } = await admin.rpc("nuvem_processar_pedido", { p_order: order, p_origem: origem });
   if (error) throw new Error("processar #" + order?.number + ": " + error.message);
   return data;
@@ -122,7 +141,9 @@ async function sincronizar() {
   }
   let carrinhos: any = null;
   try { carrinhos = await sincronizarCarrinhos(); } catch (e) { carrinhos = { erro: (e as Error).message }; }
-  return { ok: true, verificados: pagos.length, resultados, carrinhos };
+  let estoque: any = null;
+  try { estoque = await estoqueSincronizar(false); } catch (e) { estoque = { erro: (e as Error).message }; }
+  return { ok: true, verificados: pagos.length, resultados, carrinhos, estoque: estoque?.processados ?? estoque };
 }
 
 // ---------- carrinhos abandonados ----------
@@ -207,6 +228,153 @@ async function ligar(nomeAdmin: string) {
   return { ok: true, ativado_em: agora, webhooks_criados: criados };
 }
 
+// ---------- estoque PDV -> site ----------
+// O PDV manda: envia o número ABSOLUTO de cada numeração. Nunca mexe em preço, nome, descrição ou foto.
+// Numeração com pedido do site ainda NÃO pago fica como está (a Nuvemshop já separou o par; só o pagamento mexe).
+function tamChave(v: unknown): string {
+  const t = String(v ?? "").trim().replace(",", ".");
+  const n = Number(t);
+  return isNaN(n) || t === "" ? t.toLowerCase() : String(n);
+}
+async function reservadosNaoPagos(): Promise<Set<string>> {
+  const s = new Set<string>();
+  for (const ps of ["pending", "authorized"]) {
+    const lista = await listarPedidos(`status=open&payment_status=${ps}`, 3);
+    for (const o of lista) for (const p of (o.products ?? [])) if (p?.variant_id) s.add(String(p.variant_id));
+  }
+  return s;
+}
+async function variantesDoSite(nuvemId: string): Promise<any[] | null> {
+  const r = await ns(`/products/${encodeURIComponent(nuvemId)}/variants?per_page=200`);
+  if (r.status === 404) return null;
+  if (!r.ok) throw new Error(`Nuvemshop GET variantes ${nuvemId} [${r.status}] ${(await r.text()).slice(0, 160)}`);
+  return await r.json();
+}
+type Mudanca = { variant_id: string; tam: string; de: number; para: number; location_id: string | null };
+function planejar(grade: any[], variantes: any[], reservados: Set<string>) {
+  const pdv = new Map<string, number>();
+  for (const g of (Array.isArray(grade) ? grade : [])) pdv.set(tamChave(g?.n), Math.max(0, Number(g?.q) || 0));
+  const mudar: Mudanca[] = [], pulados: { tam: string; motivo: string }[] = [];
+  const doSite = new Set<string>();
+  for (const v of variantes) {
+    const vals = Array.isArray(v?.values) ? v.values : [];
+    const tam = String(vals[0]?.pt ?? vals[0]?.es ?? Object.values(vals[0] ?? {})[0] ?? "");
+    const k = tamChave(tam); doSite.add(k);
+    if (v?.stock_management === false || v?.stock === null || v?.stock === undefined) { pulados.push({ tam, motivo: "estoque ilimitado no site" }); continue; }
+    if (reservados.has(String(v.id))) { pulados.push({ tam, motivo: "pedido do site ainda não pago" }); continue; }
+    const para = pdv.get(k) ?? 0;
+    const de = Number(v.stock) || 0;
+    if (de !== para) mudar.push({ variant_id: String(v.id), tam, de, para, location_id: v?.inventory_levels?.[0]?.location_id ?? null });
+  }
+  const sem_variante = [...pdv.entries()].filter(([k, q]) => q > 0 && !doSite.has(k)).map(([k, q]) => `${k} (${q})`);
+  return { mudar, pulados, sem_variante };
+}
+async function enviarEstoque(nuvemId: string, mudar: Mudanca[]) {
+  // 1ª forma: atualização em lote (até 50 numerações)
+  const lote = [{ id: Number(nuvemId), variants: mudar.map((m) => ({ id: Number(m.variant_id),
+    inventory_levels: [{ ...(m.location_id ? { location_id: m.location_id } : {}), stock: m.para }] })) }];
+  const r = await ns(`/products/stock-price`, { method: "PATCH", body: JSON.stringify(lote) });
+  if (r.ok) return "lote";
+  const msgLote = `${r.status} ${(await r.text()).slice(0, 160)}`;
+  if (r.status === 401 || r.status === 403) throw new Error(`Sem permissão para gravar estoque no site (${msgLote})`);
+  // 2ª forma: uma numeração por vez
+  for (const m of mudar) {
+    const u = await ns(`/products/${encodeURIComponent(nuvemId)}/variants/${encodeURIComponent(m.variant_id)}`, { method: "PUT", body: JSON.stringify({ stock: m.para }) });
+    if (!u.ok) throw new Error(`lote: ${msgLote} | variante ${m.tam}: ${u.status} ${(await u.text()).slice(0, 160)}`);
+  }
+  return "variante";
+}
+// simular=true: só calcula e devolve as diferenças (não grava nada em lugar nenhum)
+async function estoqueSincronizar(simular: boolean, opts: { offset?: number; limite?: number } = {}) {
+  const cfg = await interno();
+  if (!simular && cfg.estoque_sync_ativo !== "true") return { ok: true, ignorado: "sincronização de estoque desligada" };
+  const limite = Math.min(Math.max(opts.limite ?? 20, 1), 40);
+  let ids: string[];
+  if (simular) {
+    const { data } = await admin.from("catalogo_nuvem").select("produto_id").not("produto_id", "is", null).order("nome_nuvem")
+      .range(opts.offset ?? 0, (opts.offset ?? 0) + limite - 1);
+    ids = (data ?? []).map((x) => x.produto_id as string);
+  } else {
+    const { data } = await admin.from("nuvem_estoque_fila").select("produto_id,status,tentativas")
+      .or("status.eq.pendente,and(status.eq.erro,tentativas.lt.5)").order("pedido_em").limit(limite);
+    ids = (data ?? []).map((x) => x.produto_id as string);
+  }
+  if (!ids.length) return { ok: true, processados: 0, resultados: [] };
+  const [{ data: links }, { data: prods }, { data: exc }] = await Promise.all([
+    admin.from("catalogo_nuvem").select("nuvem_id,nome_nuvem,produto_id").in("produto_id", ids),
+    admin.from("produtos").select("id,nome,grade").in("id", ids),
+    admin.from("nuvem_estoque_excecoes").select("nuvem_id"),
+  ]);
+  const excecoes = new Set((exc ?? []).map((x) => String(x.nuvem_id)));
+  const reservados = await reservadosNaoPagos();
+  const resultados: any[] = [];
+  const agora = new Date().toISOString();
+  for (const pid of ids) {
+    const prod = (prods ?? []).find((p) => p.id === pid);
+    const link = (links ?? []).find((l) => l.produto_id === pid);
+    const base = { produto_id: pid, nome: prod?.nome ?? "?", nome_site: link?.nome_nuvem ?? null };
+    const fila = async (st: string, extra: Record<string, unknown> = {}) => {
+      if (simular) return;
+      await admin.from("nuvem_estoque_fila").update({ status: st, ...extra }).eq("produto_id", pid);
+    };
+    try {
+      if (!link || !prod) { resultados.push({ ...base, status: "sem_vinculo" }); await fila("sem_vinculo"); continue; }
+      if (excecoes.has(String(link.nuvem_id))) { resultados.push({ ...base, status: "ignorado", motivo: "exceção" }); await fila("ignorado", { detalhe: { motivo: "exceção" } }); continue; }
+      const variantes = await variantesDoSite(String(link.nuvem_id));
+      if (!variantes) { resultados.push({ ...base, status: "erro", erro: "produto não existe mais no site" }); await fila("erro", { erro: "produto não existe mais no site", tentativas: 5 }); continue; }
+      const plano = planejar(prod.grade, variantes, reservados);
+      if (!plano.mudar.length) {
+        resultados.push({ ...base, status: "igual", ...plano });
+        await fila("igual", { enviado_em: agora, erro: null, detalhe: { pulados: plano.pulados, sem_variante: plano.sem_variante } });
+        continue;
+      }
+      if (simular) { resultados.push({ ...base, status: "mudaria", ...plano }); continue; }
+      // guarda o "antes" de cada numeração alterada (backup) e envia
+      await admin.from("nuvem_estoque_backup").insert(plano.mudar.map((m) => ({ nuvem_id: String(link.nuvem_id), variant_id: m.variant_id, tamanho: m.tam, estoque: m.de, dados: { para: m.para } })));
+      const forma = await enviarEstoque(String(link.nuvem_id), plano.mudar);
+      resultados.push({ ...base, status: "enviado", forma, ...plano });
+      await fila("enviado", { enviado_em: agora, erro: null, detalhe: { mudou: plano.mudar.map((m) => ({ tam: m.tam, de: m.de, para: m.para })), pulados: plano.pulados, sem_variante: plano.sem_variante } });
+      const txt = plano.mudar.map((m) => `nº${m.tam}: ${m.de}→${m.para}`).join(", ");
+      await admin.from("auditoria").insert({
+        usuario_nome: "Sincronização automática", acao: "ESTOQUE_SITE", detalhe: `${prod.nome} → site: ${txt}`.slice(0, 500),
+        extra: JSON.stringify({ nuvem_id: link.nuvem_id, mudou: plano.mudar }), data: agora.slice(0, 10),
+        hora: new Date().toLocaleTimeString("pt-BR", { timeZone: "America/Araguaina" }), timestamp: agora,
+      });
+    } catch (e) {
+      const msg = (e as Error).message.slice(0, 300);
+      resultados.push({ ...base, status: "erro", erro: msg });
+      if (!simular) {
+        const { data: f } = await admin.from("nuvem_estoque_fila").select("tentativas").eq("produto_id", pid).maybeSingle();
+        await fila("erro", { erro: msg, tentativas: (f?.tentativas ?? 0) + 1 });
+      }
+    }
+  }
+  return { ok: true, processados: ids.length, resultados };
+}
+
+// atualiza a lista de produtos do site (nome e endereço); nunca mexe no vínculo com o PDV
+async function catalogoAtualizar() {
+  const todos: any[] = [];
+  for (let page = 1; page <= 10; page++) {
+    const r = await ns(`/products?per_page=200&page=${page}&fields=id,name,handle`);
+    if (r.status === 404) break;
+    if (!r.ok) throw new Error(`Nuvemshop GET /products [${r.status}] ${(await r.text()).slice(0, 160)}`);
+    const lote = await r.json();
+    if (!Array.isArray(lote) || !lote.length) break;
+    todos.push(...lote);
+    if (lote.length < 200) break;
+  }
+  const { data: ja } = await admin.from("catalogo_nuvem").select("nuvem_id,nome_nuvem,slug");
+  const mapa = new Map((ja ?? []).map((x) => [String(x.nuvem_id), x]));
+  const linhas = todos.map((p) => ({ nuvem_id: String(p.id), nome_nuvem: p?.name?.pt ?? Object.values(p?.name ?? {})[0] ?? "", slug: p?.handle?.pt ?? Object.values(p?.handle ?? {})[0] ?? null }))
+    .filter((l) => { const a = mapa.get(l.nuvem_id); return !a || a.nome_nuvem !== l.nome_nuvem || a.slug !== l.slug; });
+  if (linhas.length) {
+    const { error } = await admin.from("catalogo_nuvem").upsert(linhas.map((l) => ({ ...l, atualizado: new Date().toISOString() })), { onConflict: "nuvem_id" });
+    if (error) throw new Error(error.message);
+  }
+  return { ok: true, no_site: todos.length, novos_ou_alterados: linhas.length };
+}
+
 // diagnóstico só de leitura (sem dados pessoais): formato do frete do pedido e do estoque por numeração
 async function sondar(orderId: string, productId: string) {
   const PII = /name|phone|email|address|street|number|floor|locality|zipcode|document|identification|contact|customer|billing|recipient|first|last/i;
@@ -275,6 +443,9 @@ Deno.serve(async (req) => {
         return json(await ligar(nomeAdmin));
       case "carrinhos_ler": return json(await lerCarrinhos());
       case "carrinhos_sincronizar": return json(await sincronizarCarrinhos(true));
+      case "estoque_simular": return json(await estoqueSincronizar(true, { offset: Number(body.offset) || 0, limite: Number(body.limite) || 20 }));
+      case "estoque_sincronizar": return json(await estoqueSincronizar(false, { limite: Number(body.limite) || 20 }));
+      case "catalogo_atualizar": return json(await catalogoAtualizar());
       case "sondar": return json(await sondar(String(body.order_id ?? ""), String(body.product_id ?? "")));
       case "testar": {
         const r = await ns(`/store`);
