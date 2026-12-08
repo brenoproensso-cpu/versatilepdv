@@ -294,7 +294,7 @@ async function nuvemEnvio() {
     const num = String(o.number), upd = String(o.updated_at ?? "");
     if (fin.has(num)) continue;
     if (vistos[num] && vistos[num] === upd) { novosVistos[num] = upd; continue; }
-    if (consultas >= 80) break; // o resto fica para a próxima leitura (limite de tempo)
+    if (consultas >= 30) break; // o resto fica para a próxima leitura (limite de tempo da função: 150 s)
     consultas++;
     const fos = await nsGet(`/orders/${o.id}/fulfillment-orders`);
     let achou = false;
