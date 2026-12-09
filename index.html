@@ -1167,9 +1167,8 @@ function rtStart(){
   _rtChannel=_authClient.channel('db-sync')
     .on('postgres_changes',{event:'*',schema:'public',table:'produtos'},p=>rtHandle('produtos',p))
     .on('postgres_changes',{event:'*',schema:'public',table:'vendas'},p=>rtHandle('vendas',p))
-    .on('postgres_changes',{event:'*',schema:'public',table:'clientes'},p=>rtHandle('clientes',p))
-    .on('postgres_changes',{event:'*',schema:'public',table:'movimentos'},p=>rtHandle('movimentos',p))
-    .on('postgres_changes',{event:'*',schema:'public',table:'caixas'},p=>rtHandle('caixas',p))
+    // clientes, movimentos e caixas saíram do "ao vivo" para poupar o disco do Supabase:
+    // vêm junto com cada venda (buscarJuntoDaVenda) e ao abrir as telas que usam (atualizarTabelasSemAoVivo)
     .subscribe(status=>{
       // Conexão caiu (rede, app em segundo plano, etc.) — reconecta sozinho.
       // _rtStopping evita reentrada: unsubscribe() dispara esse mesmo callback de
@@ -1218,6 +1217,42 @@ function startAutoRefreshLoop(){
   _autoRefreshTimer=setInterval(()=>{ if(ses&&document.visibilityState==='visible') refreshIfNeeded(); },10*60*1000);
 }
 function stopAutoRefreshLoop(){ if(_autoRefreshTimer){clearInterval(_autoRefreshTimer);_autoRefreshTimer=null;} }
+// ---------- tabelas fora do "ao vivo" (movimentos, caixas, clientes) ----------
+const mapMov=r=>({id:r.id,tipo:r.tipo,desc:r.descricao,val:parseFloat(r.val||0),data:r.data,vendaId:r.venda_id,categoria:r.categoria||null});
+const mapCx=r=>({id:r.id,data:r.data,hora:r.hora,vendedorId:r.vendedor_id,vendedorNome:r.vendedor_nome,total:parseFloat(r.total||0),qtdVendas:r.qtd_vendas||0,obs:r.obs});
+const mapCli=r=>({id:r.id,nome:r.nome,cpf:r.cpf,nasc:r.nasc,whatsapp:r.whatsapp,email:r.email,end:r.endereco,obs:r.obs,criado:r.criado});
+const ordenarDataDesc=(a,b)=>b.data>a.data?1:-1;
+// quando chega uma venda de outro aparelho: traz só as movimentações dessa venda e o cliente, se for novo
+const _juntoVenda=new Map(); let _juntoTimer=null;
+function buscarJuntoDaVenda(vid,cliId){
+  if(!vid) return; _juntoVenda.set(vid,cliId||null);
+  clearTimeout(_juntoTimer); _juntoTimer=setTimeout(async()=>{
+    const lote=[..._juntoVenda.entries()]; _juntoVenda.clear();
+    try{
+      const ids=lote.map(([v])=>v), clis=[...new Set(lote.map(([,c])=>c).filter(c=>c&&!db.clientes.some(x=>x.id===c)))];
+      const [mv,cl]=await Promise.all([
+        sbGet('movimentos','venda_id=in.('+ids.map(encodeURIComponent).join(',')+')'),
+        clis.length?sbGet('clientes','id=in.('+clis.join(',')+')'):Promise.resolve([])]);
+      db.movimentos=db.movimentos.filter(m=>!ids.includes(m.vendaId)).concat((mv||[]).map(mapMov)).sort(ordenarDataDesc);
+      (cl||[]).forEach(r=>{ if(!db.clientes.some(x=>x.id===r.id)) db.clientes.push(mapCli(r)); });
+      if(['financeiro','caixa','dashboard','relatorios','clientes'].includes(curPage)&&_paginaSeguraParaRerender()) goTo(curPage);
+    }catch(e){ console.warn('buscarJuntoDaVenda',e); }
+  },2500);
+}
+// ao abrir telas que usam essas tabelas: recarrega (no máximo 1 vez por minuto)
+let _semAoVivoEm=0, _semAoVivoBusy=false;
+async function atualizarTabelasSemAoVivo(pg){
+  if(!ses||_semAoVivoBusy||Date.now()-_semAoVivoEm<60000) return;
+  _semAoVivoBusy=true;
+  try{
+    const tudo=async(t,o)=>{ let out=[],off=0; for(;;){ const pgR=await sbGet(t,'limit=1000&offset='+off,o); out=out.concat(pgR||[]); if(!pgR||pgR.length<1000) break; off+=1000; } return out; };
+    const [mv,cx,cl]=await Promise.all([tudo('movimentos','data.desc,id.desc'),tudo('caixas','data.desc,id.desc'),tudo('clientes','id.asc')]);
+    db.movimentos=mv.map(mapMov).sort(ordenarDataDesc); db.caixas=cx.map(mapCx).sort(ordenarDataDesc); db.clientes=cl.map(mapCli);
+    _semAoVivoEm=Date.now();
+    if(curPage===pg&&_paginaSeguraParaRerender()) goTo(pg);
+  }catch(e){ console.warn('atualizarTabelasSemAoVivo',e); }
+  finally{ _semAoVivoBusy=false; }
+}
 function rtHandle(table,payload){
   const ev=payload.eventType;
   const row=payload.new||{};
@@ -1232,6 +1267,7 @@ function rtHandle(table,payload){
     if(ev==='INSERT'){if(!db.vendas.find(x=>x.id===v.id))db.vendas.unshift(v);}
     else if(ev==='UPDATE'){const i=db.vendas.findIndex(x=>x.id===v.id);if(i>=0)db.vendas[i]=v;}
     else if(ev==='DELETE'){db.vendas=db.vendas.filter(x=>x.id!==(old.id||row.id));}
+    buscarJuntoDaVenda(v.id||old.id, v.clienteId);
   }else if(table==='clientes'){
     const c={id:row.id,nome:row.nome,cpf:row.cpf,nasc:row.nasc,whatsapp:row.whatsapp,email:row.email,end:row.endereco,obs:row.obs,criado:row.criado};
     if(ev==='INSERT'){if(!db.clientes.find(x=>x.id===c.id))db.clientes.push(c);}
@@ -1355,6 +1391,7 @@ function goTo(pg){
   if(pg==='financeiro'&&!podeVerFinanceiro()){notify('Acesso restrito','err');return;}
   if((pg==='site'||pg==='envios')&&!isAdmin()){notify('Acesso restrito','err');return;}
   if(pg==='expedicao'&&!temPerm('expedicao')){notify('Acesso restrito','err');return;}
+  if(['financeiro','caixa','clientes','relatorios','dashboard','aniversariantes'].includes(pg)) setTimeout(()=>atualizarTabelasSemAoVivo(pg),0);
   if(pg!=='venda'&&_vendaEditando){_vendaEditando=null;cart=[];vendaCliId=null;vendaCliNome='';}
   curPage=pg;
   closeSidebar();
@@ -4174,7 +4211,8 @@ async function _fetchAndApplyData(){
   if(pr.length) db.produtos=(pr).map(r=>({id:r.id,cod:r.cod,nome:r.nome,marca:r.marca,cor:r.cor,custo:parseFloat(r.custo||0),preco:parseFloat(r.preco||0),min:r.min||2,obs:r.obs,grade:r.grade||[],qtd:r.qtd||0,tam:r.tam,foto:r.foto||null,precoPix:(r.preco_pix!=null?parseFloat(r.preco_pix):null),precoDebito:(r.preco_debito!=null?parseFloat(r.preco_debito):null),precoMaquininha:(r.preco_maquininha!=null?parseFloat(r.preco_maquininha):null),precoLink:(r.preco_link!=null?parseFloat(r.preco_link):null),precoNormal:(r.preco_normal!=null?parseFloat(r.preco_normal):null)}));
   if(cl.length) db.clientes=(cl).map(r=>({id:r.id,nome:r.nome,cpf:r.cpf,nasc:r.nasc,whatsapp:r.whatsapp,email:r.email,end:r.endereco,obs:r.obs,criado:r.criado}));
   if(vn.length) db.vendas=(vn).map(r=>({id:r.id,data:r.data,clienteId:r.cliente_id,clienteNome:r.cliente_nome||'',pgto:r.pgto,recebido:parseFloat(r.recebido||0),troco:parseFloat(r.troco||0),modalidade:r.modalidade||'Presencial',itens:r.itens||[],subtotal:parseFloat(r.subtotal||0),desconto:parseFloat(r.desconto||0),total:parseFloat(r.total||0),vendedor:r.vendedor_nome,vendedorId:r.vendedor_id,bandeira:r.bandeira||null,parcelas:r.parcelas||1,taxaMaquininha:(r.taxa_maquininha!=null?parseFloat(r.taxa_maquininha):null),valorLiquido:(r.valor_liquido!=null?parseFloat(r.valor_liquido):null),descontoMaquininha:(r.desconto_maquininha!=null?parseFloat(r.desconto_maquininha):null),veioTrafego:!!r.veio_trafego,trafegoUf:r.trafego_uf||null,pagamentos:r.pagamentos||null,entrega:r.entrega||null})).sort((a,b)=>{const na=parseInt((a.id||'').replace(/\D/g,''))||0,nb=parseInt((b.id||'').replace(/\D/g,''))||0;return nb-na;});
-  if(mv.length) db.movimentos=(mv).map(r=>({id:r.id,tipo:r.tipo,desc:r.descricao,val:parseFloat(r.val||0),data:r.data,vendaId:r.venda_id,categoria:r.categoria||null})).sort((a,b)=>b.data>a.data?1:-1);
+  if(mv.length) db.movimentos=(mv).map(mapMov).sort(ordenarDataDesc);
+  _semAoVivoEm=Date.now();
   if(cx.length) db.caixas=(cx).map(r=>({id:r.id,data:r.data,hora:r.hora,vendedorId:r.vendedor_id,vendedorNome:r.vendedor_nome,total:parseFloat(r.total||0),qtdVendas:r.qtd_vendas||0,obs:r.obs})).sort((a,b)=>b.data>a.data?1:-1);
   if(tn.length){
     TAXAS_NUVEMPAGO={};
@@ -6124,7 +6162,7 @@ function pgSite(){
   document.getElementById('page').innerHTML='<div id="cfg-subview"></div>';
   renderVinculosSite();
 }
-let _vinc={lista:[],hist:[],filtro:'',soSemVinculo:false,carregado:false};
+let _vinc={lista:[],hist:[],filtro:'',ver:'site',carregado:false};
 const SITE_URL='https://versatilecalcados.com.br/produtos/';
 function escV(t){return String(t??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function gradeTxt(p){
@@ -6477,11 +6515,18 @@ function desenharVinculosSite(){
   const f=_vinc.filtro.trim().toLowerCase();
   const linhas=_vinc.lista.filter(r=>{
     const p=porId[r.produto_id];
-    if(_vinc.soSemVinculo && p) return false;
+    if(_vinc.ver==='site_sem' && p) return false;
     if(!f) return true;
     return (r.nome_nuvem||'').toLowerCase().includes(f)||(p?.nome||'').toLowerCase().includes(f)||r.nuvem_id.includes(f);
   });
   const semVinc=_vinc.lista.filter(r=>!porId[r.produto_id]).length;
+  // produtos do PDV com estoque e sem ligação a nenhum produto do site (fora os marcados "não vende no site")
+  const ignorados=new Set((_est.ign||[]).map(x=>x.produto_id));
+  const pdvSem=prods.filter(p=>(Number(p.qtd)||0)>0&&!usados[p.id]&&!ignorados.has(p.id)).filter(p=>!f||(p.nome||'').toLowerCase().includes(f));
+  const nPdvSem=prods.filter(p=>(Number(p.qtd)||0)>0&&!usados[p.id]&&!ignorados.has(p.id)).length;
+  const livres=_vinc.lista.filter(r=>!porId[r.produto_id]).sort((a,b)=>(a.nome_nuvem||'').localeCompare(b.nome_nuvem||'','pt-BR'));
+  const sugPdv=nomeSite=>{ let m=null,n=0; prods.filter(p=>!usados[p.id]).forEach(p=>{ const x=parecido(nomeSite,p.nome); if(x>n){n=x;m=p;} }); return n>=0.5?m:null; };
+  const verB=(id,lb)=>`<button class="btn ${_vinc.ver===id?'primary':''}" onclick="_vinc.ver='${id}';desenharVinculosSite()">${lb}</button>`;
   const opts=sel=>'<option value="">— sem vínculo —</option>'+prods.map(p=>`<option value="${p.id}" ${p.id===sel?'selected':''}>${escV(p.nome)} (${Number(p.qtd)||0})</option>`).join('');
   const nomeProd=id=>id?(porId[id]?.nome||'produto removido'):'—';
   el.innerHTML=`
@@ -6490,10 +6535,24 @@ function desenharVinculosSite(){
     <p style="font-size:12px;color:var(--text2);margin-bottom:12px;line-height:1.5">Cada produto do site precisa apontar para o produto certo do PDV. É por esse vínculo que uma venda do site vai baixar o estoque no PDV. Trocar aqui <strong>não altera nada no site</strong> (nome, fotos e preço continuam iguais). Toda troca fica registrada no histórico abaixo.</p>
     <div class="flex" style="gap:8px;flex-wrap:wrap;margin-bottom:12px;align-items:center">
       <input class="form-control" id="vinc-busca" placeholder="Buscar por nome do site ou do PDV" value="${escV(_vinc.filtro)}" oninput="_vinc.filtro=this.value;desenharVinculosSite();const b=document.getElementById('vinc-busca');b.focus();b.setSelectionRange(b.value.length,b.value.length)" style="flex:1;min-width:200px">
-      <label style="font-size:13px;display:flex;gap:6px;align-items:center"><input type="checkbox" ${_vinc.soSemVinculo?'checked':''} onchange="_vinc.soSemVinculo=this.checked;desenharVinculosSite()"> Só sem vínculo (${semVinc})</label>
       <button class="btn" onclick="_vinc.carregado=false;renderVinculosSite()">${icon('refresh')} Atualizar</button>
     </div>
-    <div class="table-wrap"><table>
+    <div class="flex" style="gap:6px;flex-wrap:wrap;margin-bottom:12px">
+      ${verB('site','Todos do site ('+_vinc.lista.length+')')}${verB('site_sem','⚠️ Do site sem ligação ('+semVinc+')')}${verB('pdv_sem','⚠️ Do PDV com estoque sem ligação ('+nPdvSem+')')}
+    </div>
+    ${_vinc.ver==='pdv_sem'?`
+    <p style="font-size:12px;color:var(--text2);margin-bottom:10px">Produtos do PDV com estoque que não estão ligados a nenhum produto do site. Ligue ao produto certo do site (o estoque vai junto quando a sincronização estiver ligada) ou marque <strong>Não vende no site</strong> para tirar da lista.</p>
+    <div class="table-wrap"><table><thead><tr><th>Produto no PDV</th><th>Produto do site</th><th></th></tr></thead><tbody>
+      ${pdvSem.map(p=>{ const sug=sugestaoSite(p); return `<tr>
+        <td><strong>${escV(p.nome)}</strong><div style="font-size:11px;color:var(--text3)">${Number(p.qtd)||0} par(es) · ${escV(gradeTxt(p))}</div></td>
+        <td><select class="form-control" id="est-lig-${p.id}" style="min-width:220px"><option value="">— escolha —</option>${livres.map(r=>`<option value="${r.nuvem_id}" ${sug&&sug.nuvem_id===r.nuvem_id?'selected':''}>${escV(r.nome_nuvem)}</option>`).join('')}</select>
+          ${sug?`<div style="font-size:11px;color:var(--green,#2e7d32);margin-top:3px">Sugestão pelo nome: ${escV(sug.nome_nuvem)}</div>`:''}</td>
+        <td><div class="flex" style="gap:4px;flex-wrap:wrap"><button class="btn primary" onclick="ligarProdutoSite('${p.id}')">${icon('check')} Ligar</button>
+          <button class="btn" onclick="ignorarProdutoSite('${p.id}',true)">Não vende no site</button></div></td></tr>`; }).join('')||'<tr><td colspan="3" style="text-align:center;color:var(--text3)">Todos os produtos com estoque estão ligados ao site.</td></tr>'}
+    </tbody></table></div>
+    ${(_est.ign||[]).length?`<div style="margin-top:8px"><a href="#" onclick="_est.verIgn=!_est.verIgn;desenharVinculosSite();return false" style="font-size:12px">${_est.verIgn?'Esconder':'Ver'} os ${_est.ign.length} marcados como "não vende no site"</a>
+      ${_est.verIgn?`<div style="margin-top:6px">${_est.ign.map(x=>`<div class="flex" style="gap:8px;align-items:center;font-size:12px;padding:3px 0">${escV(nomeProd(x.produto_id))} <button class="btn xs" onclick="ignorarProdutoSite('${x.produto_id}',false)">Desfazer</button></div>`).join('')}</div>`:''}</div>`:''}
+    `:`<div class="table-wrap"><table>
       <thead><tr><th>Produto no site</th><th>Produto no PDV</th><th>Estoque PDV</th><th></th></tr></thead>
       <tbody>
         ${linhas.map(r=>{
@@ -6503,14 +6562,14 @@ function desenharVinculosSite(){
             <td><div style="font-weight:600">${escV(r.nome_nuvem)}</div>
               <div style="font-size:11px;color:var(--text3)">nº ${escV(r.nuvem_id)}${r.slug?` · <a href="${SITE_URL}${encodeURIComponent(r.slug)}" target="_blank" rel="noopener">ver no site</a>`:''}</div></td>
             <td><select class="form-control" id="vinc-sel-${r.nuvem_id}" style="min-width:220px">${opts(r.produto_id)}</select>
-              ${!p?`<div style="font-size:11px;color:var(--red,#c0392b);margin-top:3px">Sem vínculo: venda do site vai para "pendentes"</div>`:''}
+              ${!p?`<div style="font-size:11px;color:var(--red,#c0392b);margin-top:3px">Sem vínculo: venda do site vai para "pendentes"</div>${(()=>{const sg=sugPdv(r.nome_nuvem);return sg?`<div style="font-size:11px;color:var(--green,#2e7d32);margin-top:3px">Sugestão pelo nome: <a href="#" onclick="document.getElementById('vinc-sel-${r.nuvem_id}').value='${sg.id}';return false">${escV(sg.nome)}</a> (toque para escolher)</div>`:''})()}`:''}
               ${dup?`<div style="font-size:11px;color:var(--amber,#b7791f);margin-top:3px">Este produto do PDV está ligado a mais de um produto do site</div>`:''}</td>
             <td style="font-size:12px">${p?`<strong>${Number(p.qtd)||0}</strong><div style="color:var(--text3)">${escV(gradeTxt(p))}</div>`:'—'}</td>
             <td><button class="btn primary" onclick="salvarVinculoSite('${r.nuvem_id}')">${icon('save')} Salvar</button></td>
           </tr>`;
         }).join('')||'<tr><td colspan="4" style="text-align:center;color:var(--text3)">Nada encontrado</td></tr>'}
       </tbody>
-    </table></div>
+    </table></div>`}
   </div>
   <div class="card" style="margin-bottom:16px">
     <div class="sec-title">${icon('plus')} Adicionar produto do site</div>
@@ -6547,6 +6606,7 @@ async function carregarEstoqueSite(){
     _est.fila=fila||[]; _est.exc=exc||[]; _est.ign=ign||[];
   }catch(e){ const el=document.getElementById('ns-estoque'); if(el) el.innerHTML='<div class="card">Erro ao carregar o estoque do site: '+escV(e.message)+'</div>'; return; }
   desenharEstoqueSite();
+  if(_vinc.carregado) desenharVinculosSite();
 }
 function normNome(t){ return String(t||'').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^a-z0-9 ]/g,' ').split(/\s+/).filter(w=>w&&!['tenis','sandalia','de','do','da','e','com'].includes(w)); }
 function parecido(a,b){ const x=new Set(normNome(a)), y=normNome(b); if(!x.size||!y.length) return 0; const c=y.filter(w=>x.has(w)).length; return c/Math.max(x.size,y.length); }
@@ -6592,20 +6652,7 @@ function desenharEstoqueSite(){
     </div>`:''}
   </div>
 
-  <div class="card" style="margin-bottom:16px">
-    <div class="sec-title">${icon('alert')} Produtos do PDV com estoque e sem ligação ao site (${semVinc.length})</div>
-    <p style="font-size:12px;color:var(--text2);margin-bottom:10px">Ligue ao produto do site para o estoque ir junto. Se o produto não vende no site, marque <strong>Não vende no site</strong> e ele sai desta lista.</p>
-    <div class="table-wrap"><table><thead><tr><th>Produto no PDV</th><th>Produto do site</th><th></th></tr></thead><tbody>
-      ${semVinc.map(p=>{ const sug=sugestaoSite(p); return `<tr>
-        <td><strong>${escV(p.nome)}</strong><div style="font-size:11px;color:var(--text3)">${Number(p.qtd)||0} par(es) · ${escV(gradeTxt(p))}</div></td>
-        <td><select class="form-control" id="est-lig-${p.id}" style="min-width:220px"><option value="">— escolha —</option>${livres.map(r=>`<option value="${r.nuvem_id}" ${sug&&sug.nuvem_id===r.nuvem_id?'selected':''}>${escV(r.nome_nuvem)}</option>`).join('')}</select>
-          ${sug?`<div style="font-size:11px;color:var(--green,#2e7d32);margin-top:3px">Sugestão pelo nome: ${escV(sug.nome_nuvem)}</div>`:''}</td>
-        <td><div class="flex" style="gap:4px;flex-wrap:wrap"><button class="btn primary" onclick="ligarProdutoSite('${p.id}')">${icon('check')} Ligar</button>
-          <button class="btn" onclick="ignorarProdutoSite('${p.id}',true)">Não vende no site</button></div></td></tr>`; }).join('')||'<tr><td colspan="3" style="text-align:center;color:var(--text3)">Todos os produtos com estoque estão ligados ao site.</td></tr>'}
-    </tbody></table></div>
-    ${_est.ign.length?`<div style="margin-top:8px"><a href="#" onclick="_est.verIgn=!_est.verIgn;desenharEstoqueSite();return false" style="font-size:12px">${_est.verIgn?'Esconder':'Ver'} os ${_est.ign.length} marcados como "não vende no site"</a>
-      ${_est.verIgn?`<div style="margin-top:6px">${_est.ign.map(x=>`<div class="flex" style="gap:8px;align-items:center;font-size:12px;padding:3px 0">${escV(nomeProd(x.produto_id))} <button class="btn xs" onclick="ignorarProdutoSite('${x.produto_id}',false)">Desfazer</button></div>`).join('')}</div>`:''}</div>`:''}
-  </div>
+  ${semVinc.length?`<div class="card" style="margin-bottom:16px;border-color:var(--amber)"><div style="font-size:13px">${icon('alert')} <strong>${semVinc.length} produto(s) do PDV com estoque sem ligação ao site.</strong> <a href="#" onclick="_vinc.ver='pdv_sem';desenharVinculosSite();document.getElementById('ns-vinc')?.scrollIntoView({behavior:'smooth'});return false">Ligar em "Vínculos" ↓</a></div></div>`:''}
 
   <div class="card" style="margin-bottom:16px">
     <div class="sec-title">${icon('lock')} Exceções (nunca sincroniza)</div>
