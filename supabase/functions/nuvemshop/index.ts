@@ -304,7 +304,7 @@ async function estoqueSincronizar(simular: boolean, opts: { offset?: number; lim
   }
   if (!ids.length) return { ok: true, processados: 0, resultados: [] };
   const [{ data: links }, { data: prods }, { data: exc }] = await Promise.all([
-    admin.from("catalogo_nuvem").select("nuvem_id,nome_nuvem,produto_id").in("produto_id", ids),
+    admin.from("catalogo_nuvem").select("nuvem_id,nome_nuvem,produto_id,cor_site").in("produto_id", ids),
     admin.from("produtos").select("id,nome,grade").in("id", ids),
     admin.from("nuvem_estoque_excecoes").select("nuvem_id"),
   ]);
@@ -327,12 +327,23 @@ async function estoqueSincronizar(simular: boolean, opts: { offset?: number; lim
     try {
       if (!link || !prod) { resultados.push({ ...base, status: "sem_vinculo" }); await fila("sem_vinculo"); continue; }
       if (excecoes.has(String(link.nuvem_id))) { resultados.push({ ...base, status: "ignorado", motivo: "exceção" }); await fila("ignorado", { detalhe: { motivo: "exceção" } }); continue; }
-      const variantes = await variantesDoSite(String(link.nuvem_id));
+      let variantes = await variantesDoSite(String(link.nuvem_id));
       if (!variantes) { resultados.push({ ...base, status: "erro", erro: "produto não existe mais no site" }); await fila("erro", { erro: "produto não existe mais no site", tentativas: 5 }); continue; }
       // produto do site com mais de uma opção (ex.: tamanho E cor): o PDV não sabe qual cor é qual,
       // então nunca altera sozinho — fica "precisa de atenção" até o administrador decidir
       const opcoes = Math.max(0, ...variantes.map((v: any) => Array.isArray(v?.values) ? v.values.length : 0));
-      if (opcoes > 1) {
+      const valTxt = (x: any) => String(x?.pt ?? x?.es ?? Object.values(x ?? {})[0] ?? "").trim().toLowerCase();
+      // cor definida para esta ligação: sincroniza só as numerações dessa cor; as outras cores não são tocadas
+      if (opcoes === 2 && link.cor_site) {
+        const cor = String(link.cor_site).trim().toLowerCase();
+        const daCor = variantes.filter((v: any) => Array.isArray(v?.values) && v.values.slice(1).some((x: any) => valTxt(x) === cor));
+        if (!daCor.length) {
+          resultados.push({ ...base, status: "atencao", motivo: `cor "${link.cor_site}" não encontrada no produto do site` });
+          await fila("ignorado", { erro: null, detalhe: { motivo: `cor "${link.cor_site}" não encontrada no produto do site` } });
+          continue;
+        }
+        variantes = daCor;
+      } else if (opcoes > 1) {
         resultados.push({ ...base, status: "atencao", motivo: "produto do site tem tamanho e cor (ou outra opção): não sincroniza sozinho" });
         await fila("ignorado", { erro: null, detalhe: { motivo: "produto do site tem mais de uma opção (ex.: tamanho e cor): não sincroniza sozinho" } });
         continue;
