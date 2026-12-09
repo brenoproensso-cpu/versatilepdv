@@ -312,7 +312,11 @@ async function estoqueSincronizar(simular: boolean, opts: { offset?: number; lim
   const reservados = await reservadosNaoPagos();
   const resultados: any[] = [];
   const agora = new Date().toISOString();
+  let primeiro = true;
   for (const pid of ids) {
+    // pausa curta entre produtos: o site recusa (429) muitas consultas seguidas
+    if (!primeiro) await new Promise((ok) => setTimeout(ok, 350));
+    primeiro = false;
     const prod = (prods ?? []).find((p) => p.id === pid);
     const link = (links ?? []).find((l) => l.produto_id === pid);
     const base = { produto_id: pid, nome: prod?.nome ?? "?", nome_site: link?.nome_nuvem ?? null };
@@ -325,6 +329,14 @@ async function estoqueSincronizar(simular: boolean, opts: { offset?: number; lim
       if (excecoes.has(String(link.nuvem_id))) { resultados.push({ ...base, status: "ignorado", motivo: "exceção" }); await fila("ignorado", { detalhe: { motivo: "exceção" } }); continue; }
       const variantes = await variantesDoSite(String(link.nuvem_id));
       if (!variantes) { resultados.push({ ...base, status: "erro", erro: "produto não existe mais no site" }); await fila("erro", { erro: "produto não existe mais no site", tentativas: 5 }); continue; }
+      // produto do site com mais de uma opção (ex.: tamanho E cor): o PDV não sabe qual cor é qual,
+      // então nunca altera sozinho — fica "precisa de atenção" até o administrador decidir
+      const opcoes = Math.max(0, ...variantes.map((v: any) => Array.isArray(v?.values) ? v.values.length : 0));
+      if (opcoes > 1) {
+        resultados.push({ ...base, status: "atencao", motivo: "produto do site tem tamanho e cor (ou outra opção): não sincroniza sozinho" });
+        await fila("ignorado", { erro: null, detalhe: { motivo: "produto do site tem mais de uma opção (ex.: tamanho e cor): não sincroniza sozinho" } });
+        continue;
+      }
       const plano = planejar(prod.grade, variantes, reservados);
       if (!plano.mudar.length) {
         resultados.push({ ...base, status: "igual", ...plano });
