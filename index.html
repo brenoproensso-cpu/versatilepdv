@@ -1101,6 +1101,7 @@ async function entrarNoApp(user){
   document.getElementById('sb-name').textContent=ses.usuario.nome;
   document.getElementById('sb-role').textContent=ses.usuario.role==='admin'?'Administrador':'Vendedor';
   carregarAuditoria();
+  _rtPausado=false; _ultimaAtividade=Date.now();
   rtStart();
   startAutoRefreshLoop();
   buildNav();goTo('dashboard');
@@ -1161,9 +1162,10 @@ async function doLogout(){
 // REALTIME — sincronização automática entre dispositivos
 // ============================================================
 let _rtChannel=null;
+let _rtPausado=false, _ultimaAtividade=Date.now(); // economia: ver pausarAoVivo()
 let _rtStopping=false;
 function rtStart(){
-  if(_rtChannel||_rtStopping) return;
+  if(_rtChannel||_rtStopping||_rtPausado) return;
   _rtChannel=_authClient.channel('db-sync')
     .on('postgres_changes',{event:'*',schema:'public',table:'produtos'},p=>rtHandle('produtos',p))
     .on('postgres_changes',{event:'*',schema:'public',table:'vendas'},p=>rtHandle('vendas',p))
@@ -1176,7 +1178,7 @@ function rtStart(){
       // de si mesmo indefinidamente (stack overflow) sempre que a reconexão falhava.
       if((status==='CHANNEL_ERROR'||status==='TIMED_OUT'||status==='CLOSED')&&!_rtStopping){
         rtStop();
-        setTimeout(()=>{ if(ses) rtStart(); },3000);
+        setTimeout(()=>{ if(ses&&!_rtPausado) rtStart(); },3000);
       } else if(status==='SUBSCRIBED'){
         // Acabou de conectar (ou reconectar) — se ficou um tempo sem receber
         // eventos, essa é a hora certa de conferir se perdeu alguma mudança.
@@ -1196,7 +1198,7 @@ function rtStop(){
 // --- Recuperação ao voltar o foco/aba/conexão (celular trava socket em segundo plano) ---
 let _rtHealthBusy=false;
 async function checkRealtimeHealth(){
-  if(!ses||_rtHealthBusy) return;
+  if(!ses||_rtHealthBusy||_rtPausado) return;
   _rtHealthBusy=true;
   try{
     const state=_rtChannel&&_rtChannel.state;
@@ -1204,7 +1206,21 @@ async function checkRealtimeHealth(){
     await refreshIfNeeded();
   }finally{ _rtHealthBusy=false; }
 }
-document.addEventListener('visibilitychange',()=>{ if(document.visibilityState==='visible') checkRealtimeHealth(); });
+// ---------- economia do Supabase: o "ao vivo" desliga quando ninguém está usando o PDV ----------
+// Aba escondida/celular bloqueado por 2 min, ou parado (sem toque/tecla) por 15 min (3 min das 22h às 7h).
+// Ao voltar a usar, reconecta e busca tudo o que mudou. Notificações de venda e a integração com o site
+// rodam no servidor e não dependem disso.
+let _ocultoTimer=null;
+const _horaPalmas=()=>new Date(Date.now()-3*3600e3).getUTCHours();
+const _limiteParado=()=>{ const h=_horaPalmas(); return (h>=22||h<7)?3*60e3:15*60e3; };
+function pausarAoVivo(){ if(_rtPausado) return; _rtPausado=true; rtStop(); }
+function retomarAoVivo(){ _ultimaAtividade=Date.now(); if(!_rtPausado) return; _rtPausado=false; if(ses){ rtStart(); checkRealtimeHealth(); } }
+['pointerdown','keydown','touchstart','wheel'].forEach(ev=>document.addEventListener(ev,()=>{ _ultimaAtividade=Date.now(); if(_rtPausado&&document.visibilityState==='visible') retomarAoVivo(); },{passive:true,capture:true}));
+setInterval(()=>{ if(ses&&!_rtPausado&&Date.now()-_ultimaAtividade>_limiteParado()) pausarAoVivo(); },30000);
+document.addEventListener('visibilitychange',()=>{
+  if(document.visibilityState==='hidden'){ clearTimeout(_ocultoTimer); _ocultoTimer=setTimeout(()=>{ if(document.visibilityState==='hidden') pausarAoVivo(); },2*60e3); }
+  else { clearTimeout(_ocultoTimer); if(_rtPausado) retomarAoVivo(); else checkRealtimeHealth(); }
+});
 window.addEventListener('focus',checkRealtimeHealth);
 window.addEventListener('online',checkRealtimeHealth);
 let _autoRefreshTimer=null;
@@ -1214,7 +1230,7 @@ function startAutoRefreshLoop(){
   // reconexão (foco/visibilidade/online, em checkRealtimeHealth) já cobrem os casos
   // reais de sincronização perdida. Esse intervalo é só uma garantia extra, por isso
   // pode ser bem espaçado — evita recarregar as tabelas inteiras sem necessidade.
-  _autoRefreshTimer=setInterval(()=>{ if(ses&&document.visibilityState==='visible') refreshIfNeeded(); },10*60*1000);
+  _autoRefreshTimer=setInterval(()=>{ if(ses&&!_rtPausado&&document.visibilityState==='visible') refreshIfNeeded(); },10*60*1000);
 }
 function stopAutoRefreshLoop(){ if(_autoRefreshTimer){clearInterval(_autoRefreshTimer);_autoRefreshTimer=null;} }
 // ---------- tabelas fora do "ao vivo" (movimentos, caixas, clientes) ----------
