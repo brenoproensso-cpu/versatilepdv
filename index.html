@@ -2396,6 +2396,7 @@ function preencherFormEdicao(){
   if(c) selCli(c.id);
   else if(v.clienteNome){
     vendaCliNome=v.clienteNome;
+    const inp=document.getElementById('vcs'); if(inp) inp.value=v.clienteNome;
     const el=document.getElementById('vcsel');
     if(el){el.style.display='inline-flex';el.innerHTML=icon('user')+` ${v.clienteNome} <span style="cursor:pointer;margin-left:5px" onclick="limpaCliVenda()">×</span>`;}
   }
@@ -2426,6 +2427,7 @@ function renderPCards(q=''){
   </div>`).join('')||'<div class="empty w-full" style="grid-column:1/-1"><div class="ei">'+icon('box')+'</div><p>Nenhum produto disponível</p></div>';
 }
 function buscaCli(q){
+  if(vendaCliNome&&q!==vendaCliNome){vendaCliId=null;vendaCliNome='';const s=document.getElementById('vcsel');if(s)s.style.display='none';}
   const r=document.getElementById('vcr');if(!q){r.style.display='none';return;}
   const f=db.clientes.filter(c=>[c.nome,c.cpf].join(' ').toLowerCase().includes(q.toLowerCase())).slice(0,5);
   if(!f.length){r.style.display='none';return;}
@@ -2969,7 +2971,7 @@ async function finalizarVenda(){
   const vedOpt=vedSel?vedSel.options[vedSel.selectedIndex]:null;
   const venda={
     id:ed?ed.id:null,data:ed?ed.data:(retroAtiva?retroDataISO:nowISO()),
-    clienteId:vendaCliId||null,clienteNome:vendaCliNome||'',
+    clienteId:vendaCliId||null,clienteNome:vendaCliNome||(document.getElementById('vcs')?.value||'').trim().slice(0,120),
     pgto:pgtoLabel,recebido,troco,
     modalidade:modal,
     entrega:modal==='Online'?_vendaEntrega:null,
