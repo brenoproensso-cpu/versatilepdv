@@ -3347,6 +3347,16 @@ function imprimirRecibo(){
 }
 // Impressão térmica: a página tem exatamente a largura da bobina e a altura do recibo
 // (sem A4, sem margens, sem cabeçalho/rodapé do navegador), para a impressora cortar no fim.
+// Documento isolado do recibo (mesmo usado na impressão e na pré-visualização das Configurações)
+function docReciboTermico(html,c){
+  const papel=c.papel||(c.largura>60?80:58);
+  const cssBase=document.querySelector('style')?.textContent.match(/\.ri\{[^]*?\.ri \.rtroco\{[^}]*\}/)?.[0]||'';
+  return '<!DOCTYPE html><html><head><meta charset="UTF-8"><style>'+
+    'html,body{margin:0;padding:0;background:#fff}body{width:'+papel+'mm}'+
+    '#w{padding:'+(c.padding||2)+'mm 0 '+(c.padding||2)+'mm;display:flex;justify-content:center}'+
+    cssBase+RECIBO_CSS+cssTintaRecibo(c.tinta,'.ri')+
+    '</style></head><body><div id="w">'+html+'</div></body></html>';
+}
 function imprimirTermico(html){
   const c=getCfgImpressao();
   const papel=c.papel||(c.largura>60?80:58);
@@ -3355,13 +3365,8 @@ function imprimirTermico(html){
   f.style.cssText='position:fixed;right:0;bottom:0;width:'+papel+'mm;height:10px;border:0;opacity:0;pointer-events:none';
   document.body.appendChild(f);
   const doc=f.contentDocument;
-  const cssBase=document.querySelector('style')?.textContent.match(/\.ri\{[^]*?\.ri \.rtroco\{[^}]*\}/)?.[0]||'';
   doc.open();
-  doc.write('<!DOCTYPE html><html><head><meta charset="UTF-8"><style>'+
-    'html,body{margin:0;padding:0;background:#fff}body{width:'+papel+'mm}'+
-    '#w{padding:'+(c.padding||2)+'mm 0 '+(c.padding||2)+'mm;display:flex;justify-content:center}'+
-    cssBase+RECIBO_CSS+cssTintaRecibo(c.tinta,'.ri')+
-    '</style></head><body><div id="w">'+html+'</div></body></html>');
+  doc.write(docReciboTermico(html,c));
   doc.close();
   setTimeout(()=>{
     const alturaMm=Math.ceil(doc.getElementById('w').getBoundingClientRect().height*25.4/96)+8; // +8 mm de sobra para o corte
@@ -7841,7 +7846,7 @@ function getCfgImpressao(){
     mostrarLogo:true, mostrarEndereco:true, mostrarCNPJ:true,
     mostrarVendedor:true, mostrarModalidade:true,
     separador:'dashes', rodapeExtra:''
-  }, JSON.parse(localStorage.getItem('versatile_print_cfg')||'{}'));
+  }, JSON.parse(localStorage.getItem('versatile_print_cfg')||'{}'), window._cfgImpPreview||{});
 }
 // Impressora térmica imprime traço fino muito claro: "escura" usa fonte mais grossa, negrito e linhas sólidas.
 function cssTintaRecibo(tinta,sel){
@@ -7870,9 +7875,9 @@ function aplicarCfgImpressao(){
   if(!document.getElementById('print-style')) document.head.appendChild(style);
   else document.getElementById('print-style').textContent=style.textContent;
 }
-function salvarCfgImpressao(){
+function lerCfgImpressaoForm(){
   const g=id=>{const el=document.getElementById(id);return el?(el.type==='checkbox'?el.checked:el.value):null;};
-  const cfg={
+  return {
     largura:    parseFloat(g('pi-largura'))||72,
     padding:    parseFloat(g('pi-padding'))||3,
     fontSize:   parseInt(g('pi-fontsize'))||13,
@@ -7886,25 +7891,34 @@ function salvarCfgImpressao(){
     autoPrint:  g('pi-autoprint')===true,
     papel:      parseInt(g('pi-papel'))||80,
   };
+}
+function salvarCfgImpressao(){
+  const cfg=lerCfgImpressaoForm();
   localStorage.setItem('versatile_print_cfg',JSON.stringify(cfg));
   aplicarCfgImpressao();
   notify('Configurações de impressão salvas! ✓');
   // Atualizar preview
   atualizarPreviewImpressao();
 }
+// Venda de exemplo para a pré-visualização / teste de impressão
+function vendaExemploRecibo(){
+  return {id:'V0001',data:new Date().toISOString(),modalidade:'Presencial',clienteNome:'Consumidor Final',
+    vendedor:ses?.usuario?.nome||'',itens:[{qtd:1,nome:'Tênis New Balance 530',tam:'39',cor:'Branco',preco:185}],
+    subtotal:185,desconto:0,total:185,pgto:'PIX'};
+}
+function reciboExemploHTML(cfgForm){
+  window._cfgImpPreview=cfgForm||null;
+  try{ const v=vendaExemploRecibo(); return {html:buildReciboHTML(v,buildReciboData(v)),c:getCfgImpressao()}; }
+  finally{ window._cfgImpPreview=null; }
+}
 function atualizarPreviewImpressao(){
-  const g=id=>{const el=document.getElementById(id);return el?el.value:null;};
-  const largura=parseFloat(g('pi-largura'))||72;
-  const fontSize=parseInt(g('pi-fontsize'))||12;
-  const logoSize=parseInt(g('pi-logosize'))||19;
-  const prev=document.getElementById('prev-impressao');
-  if(!prev)return;
-  let st=document.getElementById('print-style-prev'); if(!st){st=document.createElement('style');st.id='print-style-prev';document.head.appendChild(st);}
-  st.textContent=cssTintaRecibo(g('pi-tinta')||'bem_escura','#prev-impressao');
-  prev.style.width=(largura*3.78)+'px';
-  prev.style.fontSize=fontSize+'px';
-  const logo=prev.querySelector('.rl');
-  if(logo)logo.style.fontSize=logoSize+'px';
+  const f=document.getElementById('prev-impressao');
+  if(!f)return;
+  const {html,c}=reciboExemploHTML(lerCfgImpressaoForm());
+  const papel=c.papel||(c.largura>60?80:58);
+  f.style.width=papel+'mm';
+  f.onload=()=>{ try{ f.style.height=(f.contentDocument.getElementById('w').scrollHeight+4)+'px'; }catch(e){} };
+  f.srcdoc=docReciboTermico(html,c);
 }
 function renderCfgImpressao(){
   const c=getCfgImpressao();
@@ -7918,7 +7932,7 @@ function renderCfgImpressao(){
         <div class="form-row col2">
           <div class="form-group">
             <label class="form-label">Largura do papel (mm)</label>
-            <input class="form-control" type="number" id="pi-largura" value="${c.largura}" min="40" max="110" step="0.5" oninput="atualizarPreviewImpressao()">
+            <input class="form-control" type="number" id="pi-largura" value="${c.largura}" min="40" max="110" step="0.5">
             <div class="text-xs text-dim mt-1">80mm = padrão térmico | 72mm = área útil</div>
           </div>
           <div class="form-group">
@@ -7934,18 +7948,18 @@ function renderCfgImpressao(){
         <div class="form-row col2">
           <div class="form-group">
             <label class="form-label">Tamanho do texto (px)</label>
-            <input class="form-control" type="number" id="pi-fontsize" value="${c.fontSize}" min="9" max="16" oninput="atualizarPreviewImpressao()">
+            <input class="form-control" type="number" id="pi-fontsize" value="${c.fontSize}" min="9" max="16">
             <div class="text-xs text-dim mt-1">Recomendado: 12–14px</div>
           </div>
           <div class="form-group">
             <label class="form-label">Tamanho do nome da loja (px)</label>
-            <input class="form-control" type="number" id="pi-logosize" value="${c.logoSize}" min="12" max="28" oninput="atualizarPreviewImpressao()">
+            <input class="form-control" type="number" id="pi-logosize" value="${c.logoSize}" min="12" max="28">
             <div class="text-xs text-dim mt-1">Recomendado: 16–22px</div>
           </div>
         </div>
         <div class="form-group" style="margin-top:8px">
           <label class="form-label">Tinta da impressão</label>
-          <select class="form-control" id="pi-tinta" onchange="atualizarPreviewImpressao()">
+          <select class="form-control" id="pi-tinta">
             <option value="bem_escura" ${(c.tinta||'bem_escura')==='bem_escura'?'selected':''}>Bem escura (padrão da loja)</option>
             <option value="escura" ${c.tinta==='escura'?'selected':''}>Escura</option>
             <option value="normal" ${c.tinta==='normal'?'selected':''}>Normal (fonte fina, como antes)</option>
@@ -8016,46 +8030,21 @@ function renderCfgImpressao(){
     <div>
       <div class="card mb-3">
         <div class="sec-title">👁 Pré-visualização</div>
-        <div class="text-xs text-dim mb-2">Simulação do recibo na largura configurada</div>
+        <div class="text-xs text-dim mb-2">Recibo de exemplo do jeito que vai sair na impressora — muda na hora conforme você altera as opções (para valer nas vendas, clique em Salvar)</div>
       </div>
       <div style="background:#e8e8e8;padding:16px;border-radius:var(--r);display:flex;justify-content:center">
-        <div id="prev-impressao" class="ri" style="width:${c.largura*3.78}px;font-size:${c.fontSize}px;box-shadow:0 2px 12px rgba(0,0,0,.2)">
-          <div class="rl" style="font-size:${c.logoSize}px">VERSATILE</div>
-          <div class="rs">LOJA DE CALÇADOS</div>
-          <div class="rs">Palmas - TO</div>
-          <div class="rd"></div>
-          <div style="font-size:${c.fontSize}px"><b>RECIBO DE VENDA Nº V0001</b></div>
-          <div style="font-size:${c.fontSize}px">09/06/2026, 16:34</div>
-          <div style="font-size:${c.fontSize}px">Modalidade: Presencial</div>
-          <div style="font-size:${c.fontSize}px">Cliente: Consumidor Final</div>
-          <div class="rd"></div>
-          <div style="font-size:${c.fontSize}px;font-weight:700">ITENS</div>
-          <div class="rr"><span>1x Tênis New Balance Nº39</span><span>R$ 185,00</span></div>
-          <div class="rd"></div>
-          <div class="rr"><span>Subtotal</span><span>R$ 185,00</span></div>
-          <div class="rr rtot"><span>TOTAL</span><span>R$ 185,00</span></div>
-          <div class="rd"></div>
-          <div class="rr"><span>Pagamento</span><span>PIX</span></div>
-          <div class="rd"></div>
-          <div class="rc">Obrigado pela preferência!</div>
-          <div class="rc">— Versatile Loja —</div>
-        </div>
+        <iframe id="prev-impressao" title="Pré-visualização do recibo" style="width:80mm;height:600px;border:0;background:#fff;box-shadow:0 2px 12px rgba(0,0,0,.2)"></iframe>
       </div>
     </div>
   </div>`;
+  const sv=document.getElementById('cfg-subview');
+  sv.oninput=sv.onchange=e=>{ if(e.target.id?.startsWith('pi-')) atualizarPreviewImpressao(); };
+  atualizarPreviewImpressao();
 }
 function testarImpressao(){
   salvarCfgImpressao();
-  // Usa venda mais recente ou cria exemplo
-  const v = db.vendas[0];
-  if(v){
-    currentReciboVenda=v;
-    const data=buildReciboData(v);
-    document.getElementById('rp').innerHTML=buildReciboHTML(v,data);
-  } else {
-    document.getElementById('rp').innerHTML='<div class="ri"><div class="rl">VERSATILE</div><div class="rs">Teste de impressão</div><div class="rd"></div><div class="rr rtot"><span>TOTAL</span><span>R$ 185,00</span></div><div class="rd"></div><div class="rc">Versatile Loja</div></div>';
-  }
-  setTimeout(()=>window.print(),300);
+  aplicarCfgImpressao();
+  imprimirTermico(reciboExemploHTML().html);
 }
 
 
