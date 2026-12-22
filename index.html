@@ -7727,7 +7727,7 @@ function renderMetasVendedorPanel(){
 // ============================================================
 function getCfgImpressao(){
   return Object.assign({
-    largura:72, padding:3, fontSize:13, logoSize:20, tinta:'escura',
+    largura:72, padding:3, fontSize:13, logoSize:20, tinta:'bem_escura',
     mostrarLogo:true, mostrarEndereco:true, mostrarCNPJ:true,
     mostrarVendedor:true, mostrarModalidade:true,
     separador:'dashes', rodapeExtra:''
@@ -7765,7 +7765,7 @@ function salvarCfgImpressao(){
     padding:    parseFloat(g('pi-padding'))||3,
     fontSize:   parseInt(g('pi-fontsize'))||13,
     logoSize:   parseInt(g('pi-logosize'))||20,
-    tinta:      g('pi-tinta')||'escura',
+    tinta:      g('pi-tinta')||'bem_escura',
   };
   localStorage.setItem('versatile_print_cfg',JSON.stringify(cfg));
   aplicarCfgImpressao();
@@ -7781,7 +7781,7 @@ function atualizarPreviewImpressao(){
   const prev=document.getElementById('prev-impressao');
   if(!prev)return;
   let st=document.getElementById('print-style-prev'); if(!st){st=document.createElement('style');st.id='print-style-prev';document.head.appendChild(st);}
-  st.textContent=cssTintaRecibo(g('pi-tinta')||'escura','#prev-impressao');
+  st.textContent=cssTintaRecibo(g('pi-tinta')||'bem_escura','#prev-impressao');
   prev.style.width=(largura*3.78)+'px';
   prev.style.fontSize=fontSize+'px';
   const logo=prev.querySelector('.rl');
@@ -7827,8 +7827,8 @@ function renderCfgImpressao(){
         <div class="form-group" style="margin-top:8px">
           <label class="form-label">Tinta da impressão</label>
           <select class="form-control" id="pi-tinta" onchange="atualizarPreviewImpressao()">
-            <option value="escura" ${(c.tinta||'escura')==='escura'?'selected':''}>Escura (recomendado para térmica)</option>
-            <option value="bem_escura" ${c.tinta==='bem_escura'?'selected':''}>Bem escura (impressora fraca ou papel ruim)</option>
+            <option value="bem_escura" ${(c.tinta||'bem_escura')==='bem_escura'?'selected':''}>Bem escura (padrão da loja)</option>
+            <option value="escura" ${c.tinta==='escura'?'selected':''}>Escura</option>
             <option value="normal" ${c.tinta==='normal'?'selected':''}>Normal (fonte fina, como antes)</option>
           </select>
           <div class="text-xs text-dim mt-1">Se ainda sair claro: aumente o tamanho do texto para 14 e aumente a densidade nas propriedades da impressora.</div>
