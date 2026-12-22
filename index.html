@@ -3012,6 +3012,10 @@ async function finalizarVenda(){
     currentReciboVenda=venda;
     exibirModalRecibo(venda);
     pgVenda();
+    if(getCfgImpressao().autoPrint&&(venda.modalidade||'Presencial')==='Presencial'){
+      try{ aplicarCfgImpressao(); imprimirTermico(buildReciboHTML(venda,buildReciboData(venda))); }
+      catch(e){ console.warn('Impressão automática falhou:',e); }
+    }
   }catch(e){
     showLoading(false);
     notify(vendaSalva?'Venda '+venda.id+' foi registrada, mas houve um erro na tela: '+e.message:'Venda NÃO registrada: '+e.message,'err',7000);
@@ -3140,6 +3144,14 @@ const RECIBO_CSS = `
 .rA .qr{width:24mm;height:24mm;flex:none;shape-rendering:crispEdges}
 .rA .obs{font-size:.8em;white-space:pre-wrap;margin-top:2mm}
 `;
+// Prazo de troca no recibo: presencial usa o prazo da loja; online só quando retira na loja ou entrega em Palmas.
+// Online por envio (transportadora) não mostra prazo: os prazos de troca/arrependimento do envio são outros.
+function prazoTrocaRecibo(v,pCfg){
+  const num=(x,pad)=>x==null||isNaN(Number(x))?pad:Number(x);
+  if((v?.modalidade||'Presencial')!=='Online') return num(pCfg.prazoTroca,7);
+  if(v?.entrega==='retirada'||v?.entrega==='entrega_palmas') return num(pCfg.prazoOnline,7);
+  return 0;
+}
 function reciboLinhaValida(t){ return !!t && !/00\.000\.000|0000-0000/.test(t); }
 function reciboItemPartes(desc){
   const m=String(desc||'').match(/^(\d+)x\s+(.*?)(?:\s+N[oº°]\s*([\w.,/-]+))?(?:\s+\(([^)]+)\))?\s*$/i);
@@ -3151,7 +3163,7 @@ function buildReciboHTML(v, data){
   if(pCfg.modelo==='classico') return buildReciboHTMLClassico(v,data);
   const d=data||buildReciboData(v);
   const faixa=pCfg.faixa!==false?'':' semfaixa';
-  const prazo=pCfg.prazoTroca==null||isNaN(Number(pCfg.prazoTroca))?7:Number(pCfg.prazoTroca);
+  const prazo=prazoTrocaRecibo(v,pCfg);
   let troca='';
   if(prazo>0&&v&&v.data){ const t=new Date(new Date(v.data).getTime()+prazo*86400000); troca=t.toLocaleDateString('pt-BR',{timeZone:'America/Araguaina'}); }
   const linhasLoja=[d.subLoja].filter(reciboLinhaValida).join(' · ');
@@ -7822,7 +7834,7 @@ function renderMetasVendedorPanel(){
 // ============================================================
 function getCfgImpressao(){
   return Object.assign({
-    largura:72, padding:3, fontSize:13, logoSize:20, tinta:'bem_escura', modelo:'marca', faixa:true, qr:true, prazoTroca:7, papel:80,
+    largura:72, padding:3, fontSize:13, logoSize:20, tinta:'bem_escura', modelo:'marca', faixa:true, qr:true, prazoTroca:7, prazoOnline:7, autoPrint:false, papel:80,
     mostrarLogo:true, mostrarEndereco:true, mostrarCNPJ:true,
     mostrarVendedor:true, mostrarModalidade:true,
     separador:'dashes', rodapeExtra:''
@@ -7867,6 +7879,8 @@ function salvarCfgImpressao(){
     faixa:      g('pi-faixa')!==false,
     qr:         g('pi-qr')!==false,
     prazoTroca: (()=>{const n=parseInt(g('pi-prazo'));return isNaN(n)?7:Math.max(0,Math.min(90,n));})(),
+    prazoOnline:(()=>{const n=parseInt(g('pi-prazo-online'));return isNaN(n)?7:Math.max(0,Math.min(90,n));})(),
+    autoPrint:  g('pi-autoprint')===true,
     papel:      parseInt(g('pi-papel'))||80,
   };
   localStorage.setItem('versatile_print_cfg',JSON.stringify(cfg));
@@ -7953,13 +7967,17 @@ function renderCfgImpressao(){
         </div>
         <div class="form-row col2">
           <div class="form-group">
-            <label class="form-label">Prazo de troca (dias)</label>
+            <label class="form-label">Prazo de troca — loja física (dias)</label>
             <input class="form-control" type="number" id="pi-prazo" value="${c.prazoTroca??7}" min="0" max="90">
-            <div class="text-xs text-dim mt-1">0 = não mostra a data de troca</div>
+            <label class="form-label" style="margin-top:8px">Prazo — online com retirada ou entrega em Palmas (dias)</label>
+            <input class="form-control" type="number" id="pi-prazo-online" value="${c.prazoOnline??7}" min="0" max="90">
+            <div class="text-xs text-dim mt-1">0 = não mostra a data. Venda online por envio (transportadora) nunca mostra prazo no recibo.</div>
           </div>
           <div class="form-group" style="display:flex;flex-direction:column;gap:6px;justify-content:center">
             <label style="display:flex;gap:6px;align-items:center;font-size:13px"><input type="checkbox" id="pi-faixa" ${c.faixa!==false?'checked':''}> Faixa preta no topo e no total</label>
             <label style="display:flex;gap:6px;align-items:center;font-size:13px"><input type="checkbox" id="pi-qr" ${c.qr!==false?'checked':''}> QR code do site</label>
+            <label style="display:flex;gap:6px;align-items:center;font-size:13px"><input type="checkbox" id="pi-autoprint" ${c.autoPrint?'checked':''}> Imprimir sozinho ao finalizar venda presencial</label>
+            <div class="text-xs text-dim">Vale para este aparelho. Sem nenhum clique: abra o Chrome com a impressão direta (veja abaixo).</div>
           </div>
         </div>
       </div>
@@ -7976,6 +7994,13 @@ function renderCfgImpressao(){
         </div>
         <div style="margin-top:10px;padding:10px;background:var(--accentdim,#1a1a2e);border-radius:var(--r);font-size:12px;color:var(--text2)">
           💡 <strong>Dica:</strong> No Paper Manage da impressora, defina o comprimento em <strong>200mm</strong>. A impressora corta automaticamente onde o conteúdo terminar.
+        </div>
+        <div style="margin-top:10px;padding:10px;background:var(--bg3);border-radius:var(--r);font-size:12px;color:var(--text2);line-height:1.6">
+          🖨 <strong>Imprimir sem nenhum clique (computador do caixa):</strong><br>
+          1. No Windows, deixe a impressora térmica como <strong>impressora padrão</strong>.<br>
+          2. Copie o atalho do Chrome, clique com o botão direito → Propriedades → no campo <strong>Destino</strong>, no fim, depois das aspas, acrescente um espaço e <strong>--kiosk-printing</strong>.<br>
+          3. Feche todas as janelas do Chrome e abra o PDV por esse atalho.<br>
+          Pronto: o recibo vai direto para a impressora, sem a janela de impressão.
         </div>
       </div>
 
