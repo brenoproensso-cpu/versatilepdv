@@ -1,4 +1,4 @@
-const CACHE = 'versatile-v2';
+const CACHE = 'versatile-v3';
 const ASSETS = ['/', '/index.html'];
 
 self.addEventListener('install', e => {
@@ -17,6 +17,8 @@ self.addEventListener('activate', e => {
 
 self.addEventListener('fetch', e => {
   if (e.request.method !== 'GET') return;
+  // só guarda as páginas do próprio PDV; chamadas ao banco (Supabase) vão direto, sem passar pelo cache
+  if (new URL(e.request.url).origin !== self.location.origin) return;
   e.respondWith(
     fetch(e.request)
       .then(r => {

@@ -4310,8 +4310,15 @@ async function _fetchAndApplyData(){
       // o Supabase entrega no máximo 1000 linhas por vez: busca em páginas até vir tudo
       const PAG=1000; let todos=[], r, txt, off=0;
       for(;;){
-        r = await fetch(t.rpc?t.url:t.url+'&limit='+PAG+'&offset='+off, opts);
-        txt = await r.text();
+        // internet do celular pode cair no meio do download: tenta de novo até 3 vezes antes de dar erro
+        for(let tent=1;;tent++){
+          try{
+            r = await fetch(t.rpc?t.url:t.url+'&limit='+PAG+'&offset='+off, opts);
+            txt = await r.text();
+            if(r.status>=500&&tent<3) throw new Error('HTTP '+r.status);
+            break;
+          }catch(e){ if(tent>=3) throw e; await new Promise(ok=>setTimeout(ok,1500*tent)); }
+        }
         if(!r.ok||t.rpc) break;
         const pg=JSON.parse(txt); if(!Array.isArray(pg)) break;
         todos=todos.concat(pg);
