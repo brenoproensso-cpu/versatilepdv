@@ -364,13 +364,13 @@ tbody tr:hover td{background:var(--bg3)}
 #rp{display:none}
 .ri{font-family:'Courier New',monospace;font-size:12px;width:72mm;margin:0 auto;background:#fff;color:#000;padding:2mm 3mm}
 .ri .rl{text-align:center;font-family:serif;font-size:19px;font-weight:900;letter-spacing:4px;margin-bottom:1px}
-.ri .rs{text-align:center;font-size:10px;letter-spacing:1px}
+.ri .rs{text-align:center;font-size:.85em;letter-spacing:1px}
 .ri .rd{border-bottom:1px dashed #000;margin:7px 0}
-.ri .rr{display:flex;justify-content:space-between;font-size:12px;padding:2px 0}
-.ri .rit{font-size:11px;padding:1px 0}
-.ri .rtot{font-weight:900;font-size:15px;border-top:2px solid #000;padding-top:5px;margin-top:3px}
-.ri .rc{text-align:center;font-size:11px}
-.ri .rtroco{font-weight:900;font-size:13px}
+.ri .rr{display:flex;justify-content:space-between;font-size:1em;padding:2px 0}
+.ri .rit{font-size:.95em;padding:1px 0}
+.ri .rtot{font-weight:900;font-size:1.25em;border-top:2px solid #000;padding-top:5px;margin-top:3px}
+.ri .rc{text-align:center;font-size:.95em}
+.ri .rtroco{font-weight:900;font-size:1.08em}
 
 /* EDITOR DE RECIBO */
 .recibo-editor-layout{display:grid;grid-template-columns:1fr 1fr;gap:0;height:100%}
@@ -3088,16 +3088,16 @@ function buildReciboHTML(v, data){
     <div class="rs">${d.endereco}</div>
     <div class="rs">${d.cnpjTel}</div>
     <div class="rd"></div>
-    <div style="font-size:11px"><b>RECIBO DE VENDA Nº ${d.vendaNum}</b></div>
-    <div style="font-size:11px">${d.dataHora}</div>
-    <div style="font-size:11px">Modalidade: ${d.modalidade}</div>
-    <div style="font-size:11px">Cliente: ${d.clienteNome}</div>
-    ${(d.mostrarCPF!==false&&d.cpf)?`<div style="font-size:11px">CPF: ${d.cpf}</div>`:''}
-    ${(d.mostrarWhats!==false&&d.whatsapp)?`<div style="font-size:11px">WhatsApp: ${d.whatsapp}</div>`:''}
-    ${(d.mostrarEmail!==false&&d.email)?`<div style="font-size:11px">E-mail: ${d.email}</div>`:''}
-    ${(d.mostrarVendedor!==false&&d.vendedor)?`<div style="font-size:11px">Vendedor: ${d.vendedor}</div>`:''}
+    <div style="font-size:.95em"><b>RECIBO DE VENDA Nº ${d.vendaNum}</b></div>
+    <div style="font-size:.95em">${d.dataHora}</div>
+    <div style="font-size:.95em">Modalidade: ${d.modalidade}</div>
+    <div style="font-size:.95em">Cliente: ${d.clienteNome}</div>
+    ${(d.mostrarCPF!==false&&d.cpf)?`<div style="font-size:.95em">CPF: ${d.cpf}</div>`:''}
+    ${(d.mostrarWhats!==false&&d.whatsapp)?`<div style="font-size:.95em">WhatsApp: ${d.whatsapp}</div>`:''}
+    ${(d.mostrarEmail!==false&&d.email)?`<div style="font-size:.95em">E-mail: ${d.email}</div>`:''}
+    ${(d.mostrarVendedor!==false&&d.vendedor)?`<div style="font-size:.95em">Vendedor: ${d.vendedor}</div>`:''}
     <div class="rd"></div>
-    <div style="font-size:11px;font-weight:700;margin-bottom:2px">ITENS</div>
+    <div style="font-size:.95em;font-weight:700;margin-bottom:2px">ITENS</div>
     ${d.itens.map(i=>`<div class="rit" style="display:flex;justify-content:space-between"><span>${i.desc}</span><span>${i.val}</span></div>`).join('')}
     <div class="rd"></div>
     <div class="rr"><span>Subtotal</span><span>${d.subtotal}</span></div>
@@ -3107,7 +3107,7 @@ function buildReciboHTML(v, data){
     <div class="rr"><span>Pagamento</span><span>${d.pgto}${d.parcelas>1?' ('+d.parcelas+'x)':''}</span></div>
     ${d.recebido ? `<div class="rr"><span>Recebido</span><span>${d.recebido}</span></div>` : ''}
     ${d.troco    ? `<div class="rr rtroco"><span>TROCO</span><span>${d.troco}</span></div>` : ''}
-    ${d.obsExtra ? `<div class="rd"></div><div style="font-size:11px;white-space:pre-wrap">${d.obsExtra}</div>` : ''}
+    ${d.obsExtra ? `<div class="rd"></div><div style="font-size:.95em;white-space:pre-wrap">${d.obsExtra}</div>` : ''}
     <div class="rd"></div>
     <div class="rc">${d.rodape1}</div>
     <div class="rc">${d.rodape2}</div>
@@ -7727,11 +7727,20 @@ function renderMetasVendedorPanel(){
 // ============================================================
 function getCfgImpressao(){
   return Object.assign({
-    largura:72, padding:3, fontSize:12, logoSize:19,
+    largura:72, padding:3, fontSize:13, logoSize:20, tinta:'escura',
     mostrarLogo:true, mostrarEndereco:true, mostrarCNPJ:true,
     mostrarVendedor:true, mostrarModalidade:true,
     separador:'dashes', rodapeExtra:''
   }, JSON.parse(localStorage.getItem('versatile_print_cfg')||'{}'));
+}
+// Impressora térmica imprime traço fino muito claro: "escura" usa fonte mais grossa, negrito e linhas sólidas.
+function cssTintaRecibo(tinta,sel){
+  if(tinta==='normal') return '';
+  const peso=tinta==='bem_escura'?900:700;
+  return sel+'{font-family:Arial,Helvetica,sans-serif!important;color:#000!important;-webkit-print-color-adjust:exact;print-color-adjust:exact}'+
+    sel+' *{color:#000!important;font-weight:'+peso+'!important;opacity:1!important'+(tinta==='bem_escura'?';-webkit-text-stroke:.35px #000':'')+'}'+
+    sel+' .rd{border-bottom:2px solid #000!important}'+sel+' .rtot{border-top:3px solid #000!important}'+
+    sel+' .sep{border-top:2px solid #000!important}';
 }
 function aplicarCfgImpressao(){
   const c=getCfgImpressao();
@@ -7744,7 +7753,8 @@ function aplicarCfgImpressao(){
   style.textContent=
     '.ri{font-size:'+c.fontSize+'px!important;width:'+c.largura+'mm!important}'+
     '.ri .rl{font-size:'+c.logoSize+'px!important}'+
-    '@media print{#rp{width:'+c.largura+'mm!important;padding:'+c.padding+'mm!important}}';
+    '@media print{#rp{width:'+c.largura+'mm!important;padding:'+c.padding+'mm!important}}'+
+    cssTintaRecibo(c.tinta,'.ri');
   if(!document.getElementById('print-style')) document.head.appendChild(style);
   else document.getElementById('print-style').textContent=style.textContent;
 }
@@ -7753,8 +7763,9 @@ function salvarCfgImpressao(){
   const cfg={
     largura:    parseFloat(g('pi-largura'))||72,
     padding:    parseFloat(g('pi-padding'))||3,
-    fontSize:   parseInt(g('pi-fontsize'))||12,
-    logoSize:   parseInt(g('pi-logosize'))||19,
+    fontSize:   parseInt(g('pi-fontsize'))||13,
+    logoSize:   parseInt(g('pi-logosize'))||20,
+    tinta:      g('pi-tinta')||'escura',
   };
   localStorage.setItem('versatile_print_cfg',JSON.stringify(cfg));
   aplicarCfgImpressao();
@@ -7769,6 +7780,8 @@ function atualizarPreviewImpressao(){
   const logoSize=parseInt(g('pi-logosize'))||19;
   const prev=document.getElementById('prev-impressao');
   if(!prev)return;
+  let st=document.getElementById('print-style-prev'); if(!st){st=document.createElement('style');st.id='print-style-prev';document.head.appendChild(st);}
+  st.textContent=cssTintaRecibo(g('pi-tinta')||'escura','#prev-impressao');
   prev.style.width=(largura*3.78)+'px';
   prev.style.fontSize=fontSize+'px';
   const logo=prev.querySelector('.rl');
@@ -7803,13 +7816,22 @@ function renderCfgImpressao(){
           <div class="form-group">
             <label class="form-label">Tamanho do texto (px)</label>
             <input class="form-control" type="number" id="pi-fontsize" value="${c.fontSize}" min="9" max="16" oninput="atualizarPreviewImpressao()">
-            <div class="text-xs text-dim mt-1">Recomendado: 11–13px</div>
+            <div class="text-xs text-dim mt-1">Recomendado: 12–14px</div>
           </div>
           <div class="form-group">
             <label class="form-label">Tamanho do nome da loja (px)</label>
             <input class="form-control" type="number" id="pi-logosize" value="${c.logoSize}" min="12" max="28" oninput="atualizarPreviewImpressao()">
             <div class="text-xs text-dim mt-1">Recomendado: 16–22px</div>
           </div>
+        </div>
+        <div class="form-group" style="margin-top:8px">
+          <label class="form-label">Tinta da impressão</label>
+          <select class="form-control" id="pi-tinta" onchange="atualizarPreviewImpressao()">
+            <option value="escura" ${(c.tinta||'escura')==='escura'?'selected':''}>Escura (recomendado para térmica)</option>
+            <option value="bem_escura" ${c.tinta==='bem_escura'?'selected':''}>Bem escura (impressora fraca ou papel ruim)</option>
+            <option value="normal" ${c.tinta==='normal'?'selected':''}>Normal (fonte fina, como antes)</option>
+          </select>
+          <div class="text-xs text-dim mt-1">Se ainda sair claro: aumente o tamanho do texto para 14 e aumente a densidade nas propriedades da impressora.</div>
         </div>
       </div>
 
@@ -8347,6 +8369,7 @@ function verComprovanteTroca(id){
     .c{text-align:center}.b{font-weight:700}.sep{border-top:1px dashed #000;margin:6px 0}
     .row{display:flex;justify-content:space-between;padding:2px 0}
     @media print{body{padding:0}.no-print{display:none}}
+    ${cssTintaRecibo(getCfgImpressao().tinta,'body')}
   </style></head><body>
   <div class="no-print" style="text-align:center;padding:8px 0">
     <button onclick="window.print()" style="padding:4px 14px;background:#5c1a2a;color:#fff;border:none;border-radius:4px;cursor:pointer">🖨 Imprimir</button>
