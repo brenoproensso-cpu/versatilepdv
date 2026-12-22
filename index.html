@@ -3077,7 +3077,7 @@ function registrarDiferencaEstoque(antes,depois,vendaId){
 // ============================================================
 let reciboEditado = {}; // campos personalizados por venda
 
-function buildReciboHTML(v, data){
+function buildReciboHTMLClassico(v, data){
   const d = data || buildReciboData(v);
   const pCfg=getCfgImpressao();
   const riStyle='font-size:'+pCfg.fontSize+'px;width:'+pCfg.largura+'mm';
@@ -3111,6 +3111,72 @@ function buildReciboHTML(v, data){
     <div class="rd"></div>
     <div class="rc">${d.rodape1}</div>
     <div class="rc">${d.rodape2}</div>
+  </div>`;
+}
+
+// ---------- RECIBO modelo "Marca forte" (padrão) ----------
+// Pensado para impressora térmica: só preto, contraste forte, data limite de troca e QR code do site.
+const RECIBO_QR_SVG = "<svg class=\"qr\" xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 29 29\" shape-rendering=\"crispEdges\"><path fill=\"#ffffff\" d=\"M0 0h29v29H0z\"/><path stroke=\"#000000\" d=\"M0 0.5h7m1 0h3m1 0h4m2 0h3m1 0h7M0 1.5h1m5 0h1m1 0h2m3 0h1m2 0h3m3 0h1m5 0h1M0 2.5h1m1 0h3m1 0h1m9 0h1m2 0h1m2 0h1m1 0h3m1 0h1M0 3.5h1m1 0h3m1 0h1m1 0h1m2 0h2m1 0h2m1 0h1m4 0h1m1 0h3m1 0h1M0 4.5h1m1 0h3m1 0h1m2 0h1m2 0h1m1 0h1m1 0h1m2 0h1m2 0h1m1 0h3m1 0h1M0 5.5h1m5 0h1m3 0h4m1 0h6m1 0h1m5 0h1M0 6.5h7m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h7M8 7.5h2m1 0h2m2 0h6M0 8.5h1m1 0h2m1 0h3m1 0h2m1 0h2m1 0h1m1 0h3m2 0h1m2 0h1m1 0h2M0 9.5h1m3 0h1m4 0h3m1 0h3m3 0h6m3 0h1M2 10.5h1m1 0h7m1 0h2m2 0h1m3 0h1m3 0h1m1 0h2M3 11.5h1m1 0h1m2 0h1m3 0h1m3 0h1m1 0h5m5 0h1M0 12.5h1m1 0h6m2 0h1m3 0h2m1 0h3m3 0h1m1 0h2M3 13.5h1m3 0h3m4 0h1m1 0h1m2 0h1m1 0h2m3 0h3M0 14.5h1m1 0h2m2 0h1m2 0h5m1 0h8m1 0h1m1 0h3M9 15.5h4m1 0h1m1 0h1m1 0h1m2 0h1m2 0h1m2 0h1M0 16.5h1m3 0h1m1 0h1m3 0h1m3 0h2m2 0h1m1 0h2m2 0h2m1 0h1M1 17.5h3m3 0h2m1 0h2m2 0h1m1 0h1m3 0h1m2 0h1m1 0h3M0 18.5h1m2 0h5m1 0h1m1 0h5m1 0h2m1 0h5m1 0h1M3 19.5h1m5 0h1m2 0h4m1 0h5m4 0h1M1 20.5h3m2 0h1m3 0h5m2 0h10M8 21.5h5m3 0h3m1 0h1m3 0h5M0 22.5h7m1 0h2m1 0h2m1 0h1m3 0h3m1 0h1m1 0h2m1 0h1M0 23.5h1m5 0h1m1 0h1m1 0h7m1 0h1m1 0h1m3 0h2m2 0h1M0 24.5h1m1 0h3m1 0h1m2 0h1m2 0h1m2 0h1m1 0h1m2 0h5m1 0h2M0 25.5h1m1 0h3m1 0h1m1 0h5m2 0h2m2 0h3m1 0h3m2 0h1M0 26.5h1m1 0h3m1 0h1m1 0h1m2 0h1m1 0h1m2 0h1m1 0h1m4 0h1m2 0h1m1 0h1M0 27.5h1m5 0h1m2 0h3m1 0h1m2 0h1m3 0h1m1 0h1m2 0h1m1 0h1M0 28.5h7m1 0h1m1 0h2m2 0h2m3 0h2m4 0h1m1 0h1\"/></svg>"; // QR fixo para https://versatilecalcados.com.br
+const RECIBO_CSS = `
+.rA{font-family:Arial,Helvetica,sans-serif;color:#000;background:#fff;line-height:1.35;margin:0 auto;padding:0 1mm}
+.rA .row{display:flex;justify-content:space-between;gap:2mm;align-items:baseline}
+.rA .nw{white-space:nowrap}.rA .sm{font-size:.85em}.rA .c{text-align:center}
+.rA .band{background:#000;color:#fff;text-align:center;padding:2.6mm 1mm 2mm;margin:0 -1mm 2.5mm;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+.rA .band.semfaixa{background:#fff;color:#000;border-top:1mm solid #000;border-bottom:1mm solid #000}
+.rA .band .n{font-family:Georgia,'Times New Roman',serif;font-size:var(--logo,20px);letter-spacing:.32em;font-weight:900;padding-left:.32em}
+.rA .band .s{font-size:.75em;letter-spacing:.25em;margin-top:.5mm}
+.rA .info{font-size:.8em;margin-top:.5mm}
+.rA .tag{display:inline-block;border:.6mm solid #000;padding:0 1.5mm;font-size:.85em;letter-spacing:.06em}
+.rA .sep{border-top:.6mm solid #000;margin:2.2mm 0}.rA .sep2{border-top:.6mm dashed #000;margin:2.2mm 0}
+.rA .it{margin:1.4mm 0}.rA .q{display:inline-block;min-width:5.5mm;text-align:center;background:#000;color:#fff;border-radius:.8mm;font-size:.8em;padding:0 .8mm;margin-right:1.5mm;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+.rA .det{font-size:.8em;margin-left:7.5mm}
+.rA .tot{background:#000;color:#fff;padding:2mm 2.5mm;margin:2.2mm 0;display:flex;justify-content:space-between;align-items:center;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+.rA .tot.semfaixa{background:#fff;color:#000;border:.8mm solid #000}
+.rA .tot small{font-size:.8em;letter-spacing:.2em}.rA .tot b{font-size:1.55em}
+.rA .troco{font-size:1.15em;font-weight:900}
+.rA .troca{border:.6mm solid #000;padding:1.5mm;text-align:center;margin-top:2.5mm}
+.rA .troca .d{font-size:1.4em;font-weight:900}
+.rA .foot{display:flex;gap:2.5mm;align-items:center;margin-top:3mm}
+.rA .qr{width:24mm;height:24mm;flex:none;shape-rendering:crispEdges}
+.rA .obs{font-size:.8em;white-space:pre-wrap;margin-top:2mm}
+`;
+function reciboLinhaValida(t){ return !!t && !/00\.000\.000|0000-0000/.test(t); }
+function reciboItemPartes(desc){
+  const m=String(desc||'').match(/^(\d+)x\s+(.*?)(?:\s+N[oº°]\s*([\w.,/-]+))?(?:\s+\(([^)]+)\))?\s*$/i);
+  if(!m) return {q:'',nome:desc,det:''};
+  return {q:m[1],nome:m[2],det:[m[3]?'nº '+m[3]:'',m[4]||''].filter(Boolean).join(' · ')};
+}
+function buildReciboHTML(v, data){
+  const pCfg=getCfgImpressao();
+  if(pCfg.modelo==='classico') return buildReciboHTMLClassico(v,data);
+  const d=data||buildReciboData(v);
+  const faixa=pCfg.faixa!==false?'':' semfaixa';
+  const prazo=pCfg.prazoTroca==null||isNaN(Number(pCfg.prazoTroca))?7:Number(pCfg.prazoTroca);
+  let troca='';
+  if(prazo>0&&v&&v.data){ const t=new Date(new Date(v.data).getTime()+prazo*86400000); troca=t.toLocaleDateString('pt-BR',{timeZone:'America/Araguaina'}); }
+  const linhasLoja=[d.subLoja].filter(reciboLinhaValida).join(' · ');
+  const contato=[d.endereco,d.cnpjTel].filter(reciboLinhaValida);
+  const pessoa=[(d.mostrarVendedor!==false&&d.vendedor)?'Vendedor(a): '+d.vendedor:'',d.modalidade||''].filter(Boolean).join(' · ');
+  return `<div class="ri rA" style="font-size:${pCfg.fontSize}px;width:${pCfg.largura}mm;--logo:${pCfg.logoSize}px">
+    <div class="band inv${faixa}"><div class="n">${d.nomeLoja}</div>${linhasLoja?`<div class="s">${linhasLoja}</div>`:''}</div>
+    ${contato.map(t=>`<div class="c info">${t}</div>`).join('')}
+    <div class="row" style="margin-top:1.5mm"><span class="tag">RECIBO Nº ${d.vendaNum}</span><span class="sm nw">${d.dataHora}</span></div>
+    <div style="margin-top:1.5mm">Cliente: ${d.clienteNome}</div>
+    ${pessoa?`<div class="sm">${pessoa}</div>`:''}
+    ${(d.mostrarCPF!==false&&d.cpf)?`<div class="sm">CPF: ${d.cpf}</div>`:''}
+    ${(d.mostrarWhats!==false&&d.whatsapp)?`<div class="sm">WhatsApp: ${d.whatsapp}</div>`:''}
+    ${(d.mostrarEmail!==false&&d.email)?`<div class="sm">E-mail: ${d.email}</div>`:''}
+    <div class="sep"></div>
+    ${d.itens.map(i=>{const x=reciboItemPartes(i.desc);return `<div class="it"><div class="row"><div>${x.q?`<span class="q inv">${x.q}x</span>`:''}${x.nome}</div><div class="nw">${i.val}</div></div>${x.det?`<div class="det">${x.det}</div>`:''}</div>`;}).join('')}
+    <div class="sep2"></div>
+    <div class="row"><span>Subtotal</span><span class="nw">${d.subtotal}</span></div>
+    ${d.desconto?`<div class="row"><span>Desconto</span><span class="nw">${d.desconto}</span></div>`:''}
+    <div class="tot inv${faixa}"><small>TOTAL</small><b>${d.total}</b></div>
+    <div class="row"><span>${d.pgto}${d.parcelas>1?' ('+d.parcelas+'x)':''}</span><span class="nw">${d.recebido||''}</span></div>
+    ${d.troco?`<div class="row troco"><span>TROCO</span><span class="nw">${d.troco}</span></div>`:''}
+    ${troca?`<div class="troca"><div class="sm" style="letter-spacing:.2em">TROCA ATÉ</div><div class="d">${troca}</div><div class="sm">com este recibo e a etiqueta</div></div>`:''}
+    ${d.obsExtra?`<div class="obs">${d.obsExtra}</div>`:''}
+    <div class="foot">${pCfg.qr!==false?RECIBO_QR_SVG:''}<div><div style="font-size:1.1em;font-weight:900">Compre também<br>pelo site</div><div class="sm">versatilecalcados.com.br</div>${reciboLinhaValida(d.rodape1)?`<div class="sm" style="margin-top:1mm">${d.rodape1}</div>`:''}</div></div>
   </div>`;
 }
 
@@ -3260,8 +3326,37 @@ function imprimirRecibo(){
     if(ed.itens) data.itens=ed.itens;
     document.getElementById('rp').innerHTML = buildReciboHTML(currentReciboVenda,data);
   }
+  const html=document.getElementById('rp').innerHTML;
   fecharRecibo();
-  setTimeout(()=>window.print(),150);
+  imprimirTermico(html);
+}
+// Impressão térmica: a página tem exatamente a largura da bobina e a altura do recibo
+// (sem A4, sem margens, sem cabeçalho/rodapé do navegador), para a impressora cortar no fim.
+function imprimirTermico(html){
+  const c=getCfgImpressao();
+  const papel=c.papel||(c.largura>60?80:58);
+  document.getElementById('frame-recibo')?.remove();
+  const f=document.createElement('iframe'); f.id='frame-recibo';
+  f.style.cssText='position:fixed;right:0;bottom:0;width:'+papel+'mm;height:10px;border:0;opacity:0;pointer-events:none';
+  document.body.appendChild(f);
+  const doc=f.contentDocument;
+  const cssBase=document.querySelector('style')?.textContent.match(/\.ri\{[^]*?\.ri \.rtroco\{[^}]*\}/)?.[0]||'';
+  doc.open();
+  doc.write('<!DOCTYPE html><html><head><meta charset="UTF-8"><style>'+
+    'html,body{margin:0;padding:0;background:#fff}body{width:'+papel+'mm}'+
+    '#w{padding:'+(c.padding||2)+'mm 0 '+(c.padding||2)+'mm;display:flex;justify-content:center}'+
+    cssBase+RECIBO_CSS+cssTintaRecibo(c.tinta,'.ri')+
+    '</style></head><body><div id="w">'+html+'</div></body></html>');
+  doc.close();
+  setTimeout(()=>{
+    const alturaMm=Math.ceil(doc.getElementById('w').getBoundingClientRect().height*25.4/96)+8; // +8 mm de sobra para o corte
+    const st=doc.createElement('style');
+    st.textContent='@page{size:'+papel+'mm '+alturaMm+'mm;margin:0}';
+    doc.head.appendChild(st);
+    try{ f.contentWindow.focus(); f.contentWindow.print(); }
+    catch(e){ notify('Não consegui abrir a impressão: '+e.message,'err'); }
+    setTimeout(()=>f.remove(),60000);
+  },250);
 }
 
 function adicionarItemRecibo(){
@@ -7727,7 +7822,7 @@ function renderMetasVendedorPanel(){
 // ============================================================
 function getCfgImpressao(){
   return Object.assign({
-    largura:72, padding:3, fontSize:13, logoSize:20, tinta:'bem_escura',
+    largura:72, padding:3, fontSize:13, logoSize:20, tinta:'bem_escura', modelo:'marca', faixa:true, qr:true, prazoTroca:7, papel:80,
     mostrarLogo:true, mostrarEndereco:true, mostrarCNPJ:true,
     mostrarVendedor:true, mostrarModalidade:true,
     separador:'dashes', rodapeExtra:''
@@ -7740,9 +7835,11 @@ function cssTintaRecibo(tinta,sel){
   return sel+'{font-family:Arial,Helvetica,sans-serif!important;color:#000!important;-webkit-print-color-adjust:exact;print-color-adjust:exact}'+
     sel+' *{color:#000!important;font-weight:'+peso+'!important;opacity:1!important'+(tinta==='bem_escura'?';-webkit-text-stroke:.35px #000':'')+'}'+
     sel+' .rd{border-bottom:2px solid #000!important}'+sel+' .rtot{border-top:3px solid #000!important}'+
-    sel+' .sep{border-top:2px solid #000!important}';
+    sel+' .sep{border-top:2px solid #000!important}'+
+    sel+' .inv:not(.semfaixa),'+sel+' .inv:not(.semfaixa) *{color:#fff!important;-webkit-text-stroke:0!important}';
 }
 function aplicarCfgImpressao(){
+  if(!document.getElementById('recibo-css')){ const st=document.createElement('style'); st.id='recibo-css'; st.textContent=RECIBO_CSS; document.head.appendChild(st); }
   const c=getCfgImpressao();
   const root=document.documentElement;
   root.style.setProperty('--print-width', c.largura+'mm');
@@ -7766,6 +7863,11 @@ function salvarCfgImpressao(){
     fontSize:   parseInt(g('pi-fontsize'))||13,
     logoSize:   parseInt(g('pi-logosize'))||20,
     tinta:      g('pi-tinta')||'bem_escura',
+    modelo:     g('pi-modelo')||'marca',
+    faixa:      g('pi-faixa')!==false,
+    qr:         g('pi-qr')!==false,
+    prazoTroca: (()=>{const n=parseInt(g('pi-prazo'));return isNaN(n)?7:Math.max(0,Math.min(90,n));})(),
+    papel:      parseInt(g('pi-papel'))||80,
   };
   localStorage.setItem('versatile_print_cfg',JSON.stringify(cfg));
   aplicarCfgImpressao();
@@ -7833,13 +7935,40 @@ function renderCfgImpressao(){
           </select>
           <div class="text-xs text-dim mt-1">Se ainda sair claro: aumente o tamanho do texto para 14 e aumente a densidade nas propriedades da impressora.</div>
         </div>
+        <div class="form-row col2" style="margin-top:8px">
+          <div class="form-group">
+            <label class="form-label">Modelo do recibo</label>
+            <select class="form-control" id="pi-modelo">
+              <option value="marca" ${(c.modelo||'marca')==='marca'?'selected':''}>Marca forte (novo)</option>
+              <option value="classico" ${c.modelo==='classico'?'selected':''}>Clássico (antigo)</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="form-label">Bobina</label>
+            <select class="form-control" id="pi-papel">
+              <option value="80" ${(c.papel||80)==80?'selected':''}>80 mm</option>
+              <option value="58" ${c.papel==58?'selected':''}>58 mm</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-row col2">
+          <div class="form-group">
+            <label class="form-label">Prazo de troca (dias)</label>
+            <input class="form-control" type="number" id="pi-prazo" value="${c.prazoTroca??7}" min="0" max="90">
+            <div class="text-xs text-dim mt-1">0 = não mostra a data de troca</div>
+          </div>
+          <div class="form-group" style="display:flex;flex-direction:column;gap:6px;justify-content:center">
+            <label style="display:flex;gap:6px;align-items:center;font-size:13px"><input type="checkbox" id="pi-faixa" ${c.faixa!==false?'checked':''}> Faixa preta no topo e no total</label>
+            <label style="display:flex;gap:6px;align-items:center;font-size:13px"><input type="checkbox" id="pi-qr" ${c.qr!==false?'checked':''}> QR code do site</label>
+          </div>
+        </div>
       </div>
 
       <div class="card">
         <div class="sec-title">${icon('gear')} Configurações do Ctrl+P</div>
         <div style="background:var(--bg3);border-radius:var(--r);padding:12px 14px;font-size:13px;line-height:2;color:var(--text2)">
           <div><strong style="color:var(--text)">Impressora:</strong> Selecione sua LabelPrinter/Térmica</div>
-          <div><strong style="color:var(--text)">Tamanho do papel:</strong> impressão recibo (80×200mm)</div>
+          <div><strong style="color:var(--text)">Tamanho do papel:</strong> o PDV já manda no tamanho certo (largura da bobina × altura do recibo)</div>
           <div><strong style="color:var(--text)">Disposição:</strong> Vertical (Retrato)</div>
           <div><strong style="color:var(--text)">Margens:</strong> Nenhumas</div>
           <div><strong style="color:var(--text)">Escala:</strong> 100%</div>
