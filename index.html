@@ -3164,8 +3164,10 @@ function buildReciboHTML(v, data){
   const d=data||buildReciboData(v);
   const faixa=pCfg.faixa!==false?'':' semfaixa';
   const prazo=prazoTrocaRecibo(v,pCfg);
+  // presencial: data fixa (venda + prazo). Online (retirada/entrega em Palmas): o prazo conta do dia em que a cliente recebe
+  const online=(v?.modalidade||'Presencial')==='Online';
   let troca='';
-  if(prazo>0&&v&&v.data){ const t=new Date(new Date(v.data).getTime()+prazo*86400000); troca=t.toLocaleDateString('pt-BR',{timeZone:'America/Araguaina'}); }
+  if(prazo>0&&v&&v.data&&!online){ const t=new Date(new Date(v.data).getTime()+prazo*86400000); troca=t.toLocaleDateString('pt-BR',{timeZone:'America/Araguaina'}); }
   const linhasLoja=[d.subLoja].filter(reciboLinhaValida).join(' · ');
   const contato=[d.endereco,d.cnpjTel].filter(reciboLinhaValida);
   const pessoa=[(d.mostrarVendedor!==false&&d.vendedor)?'Vendedor(a): '+d.vendedor:'',d.modalidade||''].filter(Boolean).join(' · ');
@@ -3187,6 +3189,7 @@ function buildReciboHTML(v, data){
     <div class="row"><span>${d.pgto}${d.parcelas>1?' ('+d.parcelas+'x)':''}</span><span class="nw">${d.recebido||''}</span></div>
     ${d.troco?`<div class="row troco"><span>TROCO</span><span class="nw">${d.troco}</span></div>`:''}
     ${troca?`<div class="troca"><div class="sm" style="letter-spacing:.2em">TROCA ATÉ</div><div class="d">${troca}</div><div class="sm">com este recibo e a etiqueta</div></div>`:''}
+    ${(online&&prazo>0)?`<div class="troca"><div class="sm" style="letter-spacing:.2em">TROCA EM ATÉ</div><div class="d">${prazo} DIAS</div><div class="sm">após o recebimento</div></div>`:''}
     ${d.obsExtra?`<div class="obs">${d.obsExtra}</div>`:''}
     <div class="foot">${pCfg.qr!==false?RECIBO_QR_SVG:''}<div><div style="font-size:1.1em;font-weight:900">Compre também<br>pelo site</div><div class="sm">versatilecalcados.com.br</div>${reciboLinhaValida(d.rodape1)?`<div class="sm" style="margin-top:1mm">${d.rodape1}</div>`:''}</div></div>
   </div>`;
@@ -7969,7 +7972,7 @@ function renderCfgImpressao(){
           <div class="form-group">
             <label class="form-label">Prazo de troca — loja física (dias)</label>
             <input class="form-control" type="number" id="pi-prazo" value="${c.prazoTroca??7}" min="0" max="90">
-            <label class="form-label" style="margin-top:8px">Prazo — online com retirada ou entrega em Palmas (dias)</label>
+            <label class="form-label" style="margin-top:8px">Prazo — online com retirada ou entrega em Palmas (dias, contados do recebimento)</label>
             <input class="form-control" type="number" id="pi-prazo-online" value="${c.prazoOnline??7}" min="0" max="90">
             <div class="text-xs text-dim mt-1">0 = não mostra a data. Venda online por envio (transportadora) nunca mostra prazo no recibo.</div>
           </div>
