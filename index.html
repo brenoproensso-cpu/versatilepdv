@@ -3012,7 +3012,7 @@ async function finalizarVenda(){
     currentReciboVenda=venda;
     exibirModalRecibo(venda);
     pgVenda();
-    if(getCfgImpressao().autoPrint&&(venda.modalidade||'Presencial')==='Presencial'){
+    if(getCfgImpressao().autoPrint&&(venda.modalidade||'Presencial')==='Presencial'&&aparelhoComImpressora()){
       try{ aplicarCfgImpressao(); imprimirTermico(buildReciboHTML(venda,buildReciboData(venda))); }
       catch(e){ console.warn('Impressão automática falhou:',e); }
     }
@@ -3353,7 +3353,7 @@ function docReciboTermico(html,c){
   const cssBase=document.querySelector('style')?.textContent.match(/\.ri\{[^]*?\.ri \.rtroco\{[^}]*\}/)?.[0]||'';
   return '<!DOCTYPE html><html><head><meta charset="UTF-8"><style>'+
     'html,body{margin:0;padding:0;background:#fff}body{width:'+papel+'mm}'+
-    '#w{padding:'+(c.padding||2)+'mm 0 '+(c.padding||2)+'mm;display:flex;justify-content:center}'+
+    '#w{padding:'+(c.margemTopo!=null?c.margemTopo:12)+'mm 0 '+(c.padding||2)+'mm;display:flex;justify-content:center}'+
     cssBase+RECIBO_CSS+cssTintaRecibo(c.tinta,'.ri')+
     '</style></head><body><div id="w">'+html+'</div></body></html>';
 }
@@ -5278,6 +5278,12 @@ async function carregarConfigSupabase(){
       }
     });
     localStorage.setItem('vrc', JSON.stringify(vrc));
+
+    // 2b. Impressão do recibo (modelo, faixa, espaço no topo...) — igual para todos os usuários
+    const impRow = rows.find(r=>r.chave==='impressao_recibo');
+    if(impRow){
+      try{ const ic=JSON.parse(impRow.valor); if(ic&&typeof ic==='object'){ localStorage.setItem('versatile_print_cfg', JSON.stringify(ic)); aplicarCfgImpressao(); } }catch(e){}
+    }
 
     // 3. Metas → localStorage 'versatile_metas'
     const metasRow = rows.find(r=>r.chave==='metas_all');
@@ -7840,9 +7846,11 @@ function renderMetasVendedorPanel(){
 // ============================================================
 // CONFIGURAÇÕES DE IMPRESSÃO
 // ============================================================
+// Computador (com mouse) — celular/tablet não dispara impressão automática
+function aparelhoComImpressora(){ try{ return matchMedia('(any-pointer:fine)').matches; }catch(e){ return true; } }
 function getCfgImpressao(){
   return Object.assign({
-    largura:72, padding:3, fontSize:13, logoSize:20, tinta:'bem_escura', modelo:'marca', faixa:true, qr:true, prazoTroca:7, prazoOnline:7, autoPrint:false, papel:80,
+    largura:72, padding:3, fontSize:13, logoSize:20, tinta:'bem_escura', modelo:'marca', faixa:true, qr:true, prazoTroca:7, prazoOnline:7, autoPrint:false, papel:80, margemTopo:12,
     mostrarLogo:true, mostrarEndereco:true, mostrarCNPJ:true,
     mostrarVendedor:true, mostrarModalidade:true,
     separador:'dashes', rodapeExtra:''
@@ -7890,13 +7898,15 @@ function lerCfgImpressaoForm(){
     prazoOnline:(()=>{const n=parseInt(g('pi-prazo-online'));return isNaN(n)?7:Math.max(0,Math.min(90,n));})(),
     autoPrint:  g('pi-autoprint')===true,
     papel:      parseInt(g('pi-papel'))||80,
+    margemTopo: (()=>{const n=parseFloat(g('pi-topo'));return isNaN(n)?12:Math.max(0,Math.min(40,n));})(),
   };
 }
 function salvarCfgImpressao(){
   const cfg=lerCfgImpressaoForm();
   localStorage.setItem('versatile_print_cfg',JSON.stringify(cfg));
   aplicarCfgImpressao();
-  notify('Configurações de impressão salvas! ✓');
+  // vale para a loja toda: os outros usuários recebem ao entrar/atualizar o PDV
+  sbUpsertConfig('impressao_recibo',cfg).then(ok=>ok?notify('Impressão salva para todos os usuários! ✓'):notify('Salvo só neste aparelho — sem conexão com o servidor agora','err'));
   // Atualizar preview
   atualizarPreviewImpressao();
 }
@@ -7940,6 +7950,11 @@ function renderCfgImpressao(){
             <input class="form-control" type="number" id="pi-padding" value="${c.padding}" min="0" max="10" step="0.5">
             <div class="text-xs text-dim mt-1">Espaço nas bordas do recibo</div>
           </div>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Espaço em branco antes do nome VERSATILE (mm)</label>
+          <input class="form-control" type="number" id="pi-topo" value="${c.margemTopo??12}" min="0" max="40" step="1">
+          <div class="text-xs text-dim mt-1">Se a impressora cortar em cima do nome, aumente (ex.: 15 ou 20). Substitui apertar o botão de avançar papel.</div>
         </div>
       </div>
 
@@ -7994,7 +8009,7 @@ function renderCfgImpressao(){
             <label style="display:flex;gap:6px;align-items:center;font-size:13px"><input type="checkbox" id="pi-faixa" ${c.faixa!==false?'checked':''}> Faixa preta no topo e no total</label>
             <label style="display:flex;gap:6px;align-items:center;font-size:13px"><input type="checkbox" id="pi-qr" ${c.qr!==false?'checked':''}> QR code do site</label>
             <label style="display:flex;gap:6px;align-items:center;font-size:13px"><input type="checkbox" id="pi-autoprint" ${c.autoPrint?'checked':''}> Imprimir sozinho ao finalizar venda presencial</label>
-            <div class="text-xs text-dim">Vale para este aparelho. Sem nenhum clique: abra o Chrome com a impressão direta (veja abaixo).</div>
+            <div class="text-xs text-dim">Vale só nos computadores (celular não imprime sozinho). Sem nenhum clique: abra o Chrome com a impressão direta (veja abaixo).</div>
           </div>
         </div>
       </div>
