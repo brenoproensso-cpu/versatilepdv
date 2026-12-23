@@ -3148,7 +3148,7 @@ const RECIBO_CSS = `
 // Online por envio (transportadora) não mostra prazo: os prazos de troca/arrependimento do envio são outros.
 function prazoTrocaRecibo(v,pCfg){
   const num=(x,pad)=>x==null||isNaN(Number(x))?pad:Number(x);
-  if((v?.modalidade||'Presencial')!=='Online') return num(pCfg.prazoTroca,7);
+  if((v?.modalidade||'Presencial')!=='Online') return num(pCfg.prazoTroca,3);
   if(v?.entrega==='retirada'||v?.entrega==='entrega_palmas') return num(pCfg.prazoOnline,7);
   return 0;
 }
@@ -7857,7 +7857,7 @@ function renderMetasVendedorPanel(){
 function aparelhoComImpressora(){ try{ return matchMedia('(any-pointer:fine)').matches; }catch(e){ return true; } }
 function getCfgImpressao(){
   return Object.assign({
-    largura:72, padding:3, fontSize:13, logoSize:20, tinta:'bem_escura', modelo:'marca', faixa:true, qr:true, prazoTroca:7, prazoOnline:7, autoPrint:false, papel:80, margemTopo:12,
+    largura:72, padding:3, fontSize:13, logoSize:20, tinta:'bem_escura', modelo:'marca', faixa:true, qr:true, prazoTroca:3, prazoOnline:7, autoPrint:false, papel:80, margemTopo:12,
     mostrarLogo:true, mostrarEndereco:true, mostrarCNPJ:true,
     mostrarVendedor:true, mostrarModalidade:true,
     separador:'dashes', rodapeExtra:''
@@ -7901,7 +7901,7 @@ function lerCfgImpressaoForm(){
     modelo:     g('pi-modelo')||'marca',
     faixa:      g('pi-faixa')!==false,
     qr:         g('pi-qr')!==false,
-    prazoTroca: (()=>{const n=parseInt(g('pi-prazo'));return isNaN(n)?7:Math.max(0,Math.min(90,n));})(),
+    prazoTroca: (()=>{const n=parseInt(g('pi-prazo'));return isNaN(n)?3:Math.max(0,Math.min(90,n));})(),
     prazoOnline:(()=>{const n=parseInt(g('pi-prazo-online'));return isNaN(n)?7:Math.max(0,Math.min(90,n));})(),
     autoPrint:  g('pi-autoprint')===true,
     papel:      parseInt(g('pi-papel'))||80,
@@ -8007,7 +8007,7 @@ function renderCfgImpressao(){
         <div class="form-row col2">
           <div class="form-group">
             <label class="form-label">Prazo de troca — loja física (dias)</label>
-            <input class="form-control" type="number" id="pi-prazo" value="${c.prazoTroca??7}" min="0" max="90">
+            <input class="form-control" type="number" id="pi-prazo" value="${c.prazoTroca??3}" min="0" max="90">
             <label class="form-label" style="margin-top:8px">Prazo — online com retirada ou entrega em Palmas (dias, contados do recebimento)</label>
             <input class="form-control" type="number" id="pi-prazo-online" value="${c.prazoOnline??7}" min="0" max="90">
             <div class="text-xs text-dim mt-1">0 = não mostra a data. Venda online por envio (transportadora) nunca mostra prazo no recibo.</div>
